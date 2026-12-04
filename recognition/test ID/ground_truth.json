@@ -1,0 +1,122 @@
+[
+  {
+    "file": "ID_01_MEIER_LUKAS.png",
+    "fixture_id": "ID_01",
+    "surname": "MEIER",
+    "given_names": "LUKAS",
+    "sex": "M",
+    "nationality": "CHE",
+    "date_of_birth": "15.03.1994",
+    "expiration_date": "12.03.2034",
+    "document_number": "TEST1001A",
+    "room_number": "101"
+  },
+  {
+    "file": "ID_02_BERGER_ELENA.png",
+    "fixture_id": "ID_02",
+    "surname": "BERGER",
+    "given_names": "ELENA",
+    "sex": "F",
+    "nationality": "CHE",
+    "date_of_birth": "27.11.1996",
+    "expiration_date": "26.11.2034",
+    "document_number": "TEST1002B",
+    "room_number": "102"
+  },
+  {
+    "file": "ID_03_KELLER_DAVID.png",
+    "fixture_id": "ID_03",
+    "surname": "KELLER",
+    "given_names": "DAVID",
+    "sex": "M",
+    "nationality": "CHE",
+    "date_of_birth": "08.07.1991",
+    "expiration_date": "07.07.2034",
+    "document_number": "TEST1003C",
+    "room_number": "201"
+  },
+  {
+    "file": "ID_04_SCHMID_SARA.png",
+    "fixture_id": "ID_04",
+    "surname": "SCHMID",
+    "given_names": "SARA",
+    "sex": "F",
+    "nationality": "CHE",
+    "date_of_birth": "19.05.1998",
+    "expiration_date": "18.05.2034",
+    "document_number": "TEST1004D",
+    "room_number": "202"
+  },
+  {
+    "file": "ID_05_MLLER_HANNA.png",
+    "fixture_id": "ID_05",
+    "surname": "MÜLLER",
+    "given_names": "HANNA",
+    "sex": "F",
+    "nationality": "CHE",
+    "date_of_birth": "03.09.1995",
+    "expiration_date": "02.09.2034",
+    "document_number": "TEST1005E",
+    "room_number": "203"
+  },
+  {
+    "file": "ID_06_FISCHER_NICO.png",
+    "fixture_id": "ID_06",
+    "surname": "FISCHER",
+    "given_names": "NICO",
+    "sex": "M",
+    "nationality": "CHE",
+    "date_of_birth": "22.01.1997",
+    "expiration_date": "21.01.2034",
+    "document_number": "TEST1006F",
+    "room_number": "301"
+  },
+  {
+    "file": "ID_07_YILMAZ_AYLIN.png",
+    "fixture_id": "ID_07",
+    "surname": "YILMAZ",
+    "given_names": "AYLIN",
+    "sex": "F",
+    "nationality": "CHE",
+    "date_of_birth": "30.06.1993",
+    "expiration_date": "29.06.2034",
+    "document_number": "TEST1007G",
+    "room_number": "302"
+  },
+  {
+    "file": "ID_08_NGUYEN_MINH.png",
+    "fixture_id": "ID_08",
+    "surname": "NGUYEN",
+    "given_names": "MINH",
+    "sex": "M",
+    "nationality": "CHE",
+    "date_of_birth": "11.10.1992",
+    "expiration_date": "10.10.2034",
+    "document_number": "TEST1008H",
+    "room_number": "303"
+  },
+  {
+    "file": "ID_09_ROSSI_CHIARA.png",
+    "fixture_id": "ID_09",
+    "surname": "ROSSI",
+    "given_names": "CHIARA",
+    "sex": "F",
+    "nationality": "CHE",
+    "date_of_birth": "25.12.1994",
+    "expiration_date": "24.12.2024",
+    "document_number": "TEST1009J",
+    "room_number": "401"
+  },
+  {
+    "file": "ID_10_MARTIN_JULIEN.png",
+    "fixture_id": "ID_10",
+    "surname": "MARTIN",
+    "given_names": "JULIEN",
+    "sex": "M",
+    "nationality": "CHE",
+    "date_of_birth": "07.04.1995",
+    "expiration_date": "06.04.2034",
+    "document_number": "TEST1010K",
+    "room_number": "402"
+  }
+]
