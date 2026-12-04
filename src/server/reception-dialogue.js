@@ -92,7 +92,35 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         sessions.set(token, session);
       }
       const q = questions[session.lang];
-      const ask = () => ({ token, stage: session.stage, replyLanguage: session.lang, handled: true, question: q[session.stage === 'identity' ? session.roomNumber || session.bookingReference ? 'name' : session.lastName ? 'room' : 'identity' : session.stage], action: session.action, privateHistory: true });
+      const ask = () => {
+        const key = session.stage === 'identity'
+          ? (session.roomNumber || session.bookingReference ? 'name' : session.lastName ? 'room' : 'identity')
+          : session.stage;
+
+        const base = q[key];
+        session.questionRepeats = session.lastQuestionKey === key
+          ? (session.questionRepeats || 0) + 1 : 0;
+        session.lastQuestionKey = key;
+
+        const fallback = {
+          en: 'If you do not have these details, you can cancel verification and ask reception staff for help.',
+          de: 'Falls Sie diese Angaben nicht haben, können Sie die Prüfung abbrechen und die Rezeption um Hilfe bitten.',
+          fr: 'Si vous ne disposez pas de ces informations, vous pouvez annuler la vérification et demander de l’aide à la réception.',
+          it: 'Se non dispone di questi dati, può annullare la verifica e chiedere aiuto alla reception.'
+        };
+
+        return {
+          token,
+          stage: session.stage,
+          replyLanguage: session.lang,
+          handled: true,
+          question: session.questionRepeats >= 2
+            ? `${base} ${fallback[session.lang] || fallback.en}`
+            : base,
+          action: session.action,
+          privateHistory: true
+        };
+      };
       const deny = () => {
         session.finished = true; session.roomNumber = ''; session.lastName = ''; session.checkpointToken = '';
         return { token, replyLanguage: session?.lang || preferred, handled: true, reply: session.lang === 'fr' ? 'La vérification a échoué ; aucune carte ne peut être remise, veuillez contacter la réception.' : session.lang === 'it' ? 'La verifica non è riuscita; non è autorizzata alcuna tessera, si rivolga alla reception.' : session.lang === 'de' ? 'Die Überprüfung ist fehlgeschlagen; Sie dürfen keine Schlüsselkarte erhalten, bitte wenden Sie sich an die Rezeption.' : 'Verification failed; you are not authorized to receive a keycard, so please contact reception staff.', privateHistory: true };
@@ -101,6 +129,7 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         sessions.delete(token); return { token: '', handled: true, reply: session.lang === 'de' ? 'Die Überprüfung wurde abgebrochen; es wurde keine Schlüsselkarte freigegeben.' : 'Verification is cancelled; no keycard has been authorized.', privateHistory: true };
       }
       if (/\b(already verified|already authenticated|bereits verifiziert)\b/i.test(text)) return ask();
+      if (/\b(?:i (?:do not|don't) know|i (?:do not|don't) have|i can't remember|i cannot remember)\b/i.test(text)) return ask();
       let result;
       if (session.stage === 'identity') {
         const reference = bookingReference(text);

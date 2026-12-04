@@ -3,6 +3,7 @@ import { createHotelStore } from './hotel-store.js';
 import { isAllowedLanguage, spokenLanguage, languageInstruction, transcriptAllowed } from '../shared/languages.ts';
 import express from 'express';
 import { createSupportDesk } from './support-desk.js';
+import { isProblem } from './topic-scope.js';
 import { bookingReference } from './booking-reference.js';
 import { establishName } from './introduction.js';
 import { interactionGuard, isRepeat, isCancel, looksLikeQuestion, checkoutInformation, introducedName } from './interaction-policy.js';
@@ -195,7 +196,23 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     const currentGuest = voiceContext?.receiptToken ? frontDesk.guestSession(voiceContext.receiptToken) : null;
     if (!guarded && voiceContext?.voiceAuthenticated && currentGuest && requestedRoom && requestedRoom !== currentGuest.roomNumber && ['lockout', 'check_out'].includes(requestedAction)) guarded = 'Please contact reception staff for requests involving a different room.';
     const repeatQuestion = voiceContext?.verifying && (isRepeat(utterance) || (!requestedAction && looksLikeQuestion(utterance)));
-    if (guarded || repeatQuestion) {
+    if (voiceContext?.verifying && !guarded && !requestedAction && isProblem(utterance)) {
+      dialogue.advance(
+        voiceContext.conversationToken,
+        '',
+        language,
+        req.socket.remoteAddress,
+        true
+      );
+      voiceContext.conversationToken = '';
+      voiceContext.checkin = null;
+      voiceContext.verifying = false;
+      voiceContext.stage = null;
+      voiceContext.activeAction = null;
+      voiceContext.service = null;
+
+      reception = supportDesk.advance(voiceContext, utterance, '', frontDesk);
+    } else if (guarded || repeatQuestion) {
       reception = { token: voiceContext?.conversationToken || req.body.conversationToken || '', handled: true, privateHistory: true,
         receiptToken: voiceContext?.receiptToken || req.body.receiptToken || '', stage: voiceContext?.stage || null,
         reply: guarded || voiceContext.history.at(-1)?.content || 'Please repeat your answer.' };
