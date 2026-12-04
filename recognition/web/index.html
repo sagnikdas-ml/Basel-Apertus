@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helbling Voice Service — Test Console</title>
+<style>
+:root{font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;color:#192334;background:#f5f7fb}
+body{margin:0}main{max-width:780px;margin:40px auto;padding:0 16px}h1{font-size:2rem;margin-bottom:.2em}p{color:#53617a}
+section{background:white;border:1px solid #dce2ec;box-shadow:0 2px 6px #1b243008;border-radius:14px;padding:22px;margin:20px 0}
+label{display:block;font-weight:650;margin:12px 0 5px}input,textarea,select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #bac4d3;box-sizing:border-box}
+input,textarea,select{width:100%}textarea{min-height:100px}button{background:#1e59bd;color:white;border-color:#1e59bd;cursor:pointer;margin:8px 6px 4px 0}button.secondary{background:white;color:#1e59bd}button:disabled{opacity:.55;cursor:wait}
+pre{white-space:pre-wrap;word-break:break-word;background:#f1f4f9;padding:10px;border-radius:8px}audio{width:100%;margin-top:10px}
+.note{border-left:4px solid #e1a83f;padding-left:12px;background:#fffaf0}.status{font-weight:bold;color:#174a8c}
+</style></head><body><main>
+<h1>Helbling Voice Service</h1><p><a href="/voiceprint">Try local speaker verification (ECAPA-TDNN) →</a></p><p>Standalone ElevenLabs speech-to-text and text-to-speech API test page.</p>
+<p id="health" class="status">Checking server…</p>
+<p class="note"><strong>Development only:</strong> Audio sent here goes to ElevenLabs. Do not upload real guest identity data. Diarization is not speaker authentication.</p>
+<section><h2>1. Speech → Text</h2>
+<label for="language">Language</label><select id="language"><option value="">Auto-detect</option><option value="en">English</option><option value="de">German</option></select>
+<label for="audiofile">Choose an audio file, OR record with microphone</label><input type="file" id="audiofile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.mp4,.flac,.aac">
+<button id="start">Start microphone recording</button><button id="stop" class="secondary" disabled>Stop & transcribe</button><button id="filebtn" class="secondary">Transcribe selected file</button>
+<label for="diarize"><input id="diarize" type="checkbox" style="width:auto"> Add speaker-turn labels (not identity)</label>
+<pre id="transcript">Transcript will appear here.</pre></section>
+<section><h2>2. Text → Speech</h2>
+<label for="text">Text to speak</label><textarea id="text">Guten Tag! Willkommen im Hotel. Wie kann ich Ihnen helfen?</textarea>
+<label for="voice">Voice (available to your account)</label><select id="voice"><option value="">Use configured default voice</option></select>
+<button id="speak">Generate MP3 and play</button><audio id="player" controls></audio><pre id="ttsmsg">Ready.</pre></section>
+<p>API documentation: <a href="/docs">/docs</a> · Status endpoint: <a href="/health">/health</a></p>
+<script>
+const $ = id => document.getElementById(id);
+const show = (id, value) => { $(id).textContent = value; };
+let recorder = null, stream = null, chunks = [], currentAudioURL = null;
+async function getError(res){const text=await res.text();try{return JSON.parse(text).detail || text;}catch{return text;}}
+fetch('/health').then(r=>r.json()).then(x=>show('health',x.configured?'Server ready; ElevenLabs key configured':'Server running, but ElevenLabs key missing. Set .env then restart.')).catch(()=>show('health','Unable to contact backend.'));
+fetch('/api/voice/voices').then(async r=>{if(!r.ok)throw Error(await getError(r));return r.json();}).then(data=>{data.voices.forEach(v=>{const o=document.createElement('option');o.value=v.voice_id;o.textContent=v.name+' ('+v.voice_id.slice(0,6)+'...)';$('voice').append(o);});}).catch(e=>show('ttsmsg','Voice list unavailable: '+e.message+' — default voice may still work.'));
+async function transcribe(file){if(!file){show('transcript','Choose or record audio first.');return;}show('transcript','Uploading & transcribing…');const form=new FormData();form.append('file',file,file.name);if($('language').value)form.append('language_code',$('language').value);form.append('diarize',$('diarize').checked?'true':'false');try{const r=await fetch('/api/voice/stt',{method:'POST',body:form});if(!r.ok)throw Error(await getError(r));let data=await r.json();show('transcript',data.text+'\n\nLanguage: '+(data.language_code||'unknown')+(data.speaker_labels?.length?'\nSpeaker labels: '+data.speaker_labels.join(', '):''));}catch(e){show('transcript','Error: '+e.message);}}
+$('filebtn').addEventListener('click',()=>transcribe($('audiofile').files[0]));
+$('start').addEventListener('click',async()=>{try{if(!navigator.mediaDevices?.getUserMedia)throw Error('Microphone requires HTTPS or localhost.');stream=await navigator.mediaDevices.getUserMedia({audio:true});const types=['audio/webm;codecs=opus','audio/webm','audio/mp4'];const t=types.find(x=>MediaRecorder.isTypeSupported(x));recorder=t?new MediaRecorder(stream,{mimeType:t}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=()=>{const mime=recorder.mimeType||'audio/webm';const ext=mime.includes('mp4')?'m4a':mime.includes('ogg')?'ogg':'webm';const f=new File(chunks,'recording.'+ext,{type:mime});stream.getTracks().forEach(t=>t.stop());stream=null;transcribe(f)};recorder.start();$('start').disabled=true;$('stop').disabled=false;show('transcript','Recording… Click Stop & transcribe.');}catch(e){show('transcript','Microphone error: '+e.message);}});
+$('stop').addEventListener('click',()=>{if(recorder?.state==='recording')recorder.stop();$('start').disabled=false;$('stop').disabled=true;});
+$('speak').addEventListener('click',async()=>{show('ttsmsg','Generating speech…');$('speak').disabled=true;try{const payload={text:$('text').value};if($('voice').value)payload.voice_id=$('voice').value;if($('language').value)payload.language_code=$('language').value;const r=await fetch('/api/voice/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!r.ok)throw Error(await getError(r));const blob=await r.blob();if(currentAudioURL)URL.revokeObjectURL(currentAudioURL);currentAudioURL=URL.createObjectURL(blob);$('player').src=currentAudioURL;show('ttsmsg','MP3 received. Press play if autoplay is blocked.');$('player').play().catch(()=>{});}catch(e){show('ttsmsg','Error: '+e.message);}finally{$('speak').disabled=false;}});
+</script></main></body></html>
