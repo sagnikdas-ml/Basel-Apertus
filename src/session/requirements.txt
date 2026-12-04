@@ -1,0 +1,7 @@
+# Native Nemotron support currently requires Transformers from source (NVIDIA model card).
+# Keep this environment separate from recognition's SpeechBrain dependencies.
+numpy>=1.26,<3
+torch>=2.6,<3
+transformers @ git+https://github.com/huggingface/transformers@3a6f3b3fbbbf43be4052c3729a08b187cdf808b7
+librosa>=0.11,<2
+soundfile>=0.13,<1

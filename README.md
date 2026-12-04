@@ -1,3 +1,248 @@
+# Hotel Auri Basel — AI concierge
+
+React, TypeScript, Vite, Tailwind CSS and Framer Motion, with an animated 3D human
+avatar and a warm female voice. Voice architecture:
+
+**Microphone → ElevenLabs Scribe Realtime STT → Apertus 1.5 on Keera → ElevenLabs Flash TTS.**
+
+The direct-Apertus audio experiment has been removed from the app. ElevenLabs
+handles both speech recognition and synthesis; Apertus receives conversation text.
+
+## Run
+
+Requires Node.js 24+ and npm. From this repository:
+
+```sh
+npm ci
+npm run dev
+```
+
+Open **http://localhost:5173**. The API runs on loopback port 3001. Your existing
+local `.env` is already configured and is ignored by Git. On a fresh checkout:
+
+```sh
+cp .env.example .env
+# Fill in LLM_API_KEY, LLM_BASE_URL, LLM_NAME and ELEVENLABS_API_KEY.
+npm ci
+npm run dev
+```
+
+Keep `.env` private. Never overwrite an existing configured environment with the
+example file. The server loads it through `dotenv/config`. API keys never use a
+`VITE_` prefix or reach browser code. Restart the API after environment/CSV edits.
+
+```sh
+npm test       # Automated proxy, audio, verification and persistence checks
+npm run build  # TypeScript + production build
+npm start      # Serve production build and API at http://127.0.0.1:3001
+```
+
+The preview server was stopped for handoff. At the user's request, the restored
+STT version was not launched or retested before commit; the earlier STT flow had
+been live-tested during development. No new post-restoration test claim is made.
+
+## Nemotron voice authentication demo
+
+```sh
+npm run session:setup  # one-time Python 3.12 environment; requires uv
+npm run session        # API + UI + persistent NVIDIA worker
+```
+
+Open **http://localhost:5173**. Wait for **NVIDIA session authentication ready**;
+first launch downloads NVIDIA model weights. Python dependencies are installed
+in the ignored `.venv-session/` and kept separate from SpeechBrain. Stop any
+existing app on ports 3001/5173 before launching. `npm run dev` still runs the
+original app without Nemotron. No training or pre-enrollment is required.
+
+One microphone capture feeds **ElevenLabs Scribe Realtime** for partial text while
+the guest speaks, and the local **Nemotron-3-Diarization** model for voice auth.
+Auri responds only after the completed transcript has one unambiguous speaker.
+Overlapping speakers or unclear voice attribution request a retry; speech is not
+sent to Apertus in those cases. The mic is paused during inference/TTS, avoiding
+Auri's own speech being enrolled as a guest.
+
+The first time a person requests a demo keycard, complete the existing spoken
+room/surname → passport (or ID scan) → card-suffix flow. A successful verification
+binds the internal NVIDIA channel to the guest ID and name in a **Python NumPy
+index held only in memory**. When that person speaks again, their own conversation
+and authenticated guest context return; a new keycard request uses voice auth
+without repeating the questions. A new voice gets its own verification flow.
+No speaker labels or channel/name index are sent to the UI. Optional manual
+reception forms remain independent; they do not enroll a voice.
+
+The browser sends the same 16-kHz PCM frames to both systems. The backend issues
+a single-use turn token after Nemotron attribution; completed transcripts cannot
+reuse another speaker's turn token. ID scan submissions are pinned to the speaker
+who was asked for the document. Audio is streamed in memory, not saved. The
+existing redacted hotel action audit stays enabled.
+
+The runtime remembers up to eight speaker channels per browser session. Mic
+pause, camera use and ordinary replies preserve its cache. **Start fresh** clears
+that browser's voice state. Restarting `npm run session` clears all NVIDIA caches,
+NumPy name mappings and authenticated sessions. This is a Nemotron-based demo,
+not calibrated biometric verification or replay protection.
+
+Checks: `npm test`, `npm run test:session`, `npm run build`. The automated demo
+integration substitutes model output to test guest binding, speaker isolation,
+repeat keycards, third-user verification, scan ownership and reset. The actual model was loaded on macOS/CPU, exercised with the repository's audio
+clips, and processed NVIDIA's 97.6-second reference audio with seven active
+channels (correctly rejected as a mixed turn). One imitation clip was assigned
+the original speaker's channel, so these checks do not establish reliable
+identity separation. Test the presenters' live voices before relying on the demo.
+
+## Conversation
+
+- Voice starts automatically when services are configured. Allow microphone
+  access; browser autoplay policy may require one initial mic tap.
+- Auri welcomes the guest to **Hotel Auri Basel**, shows live partial transcripts,
+  and sends a turn after a two-second pause.
+- The microphone closes before inference/playback and reopens after the reply.
+  Replies are short and crisp. No button is needed between turns.
+- After 30 seconds without speech, STT and the microphone shut down. Tap to resume.
+- Tap the microphone during a reply to interrupt; the square ends the session.
+  The keyboard opens text input; the speaker mutes voice output.
+- History holds up to 20 messages in tab memory. Start fresh clears the current
+  conversation and remembered authentication.
+
+## Languages and Basel guidance
+
+Automatic recognition uses English with German, French and Italian secondary
+languages to reduce spurious detection on names and digits. Explicit selection
+narrows recognition to that language. The shared EU/Swiss policy also governs
+Apertus and TTS. Unsupported scripts and explicit out-of-policy language requests
+are rejected before verification or synthesis.
+
+Swiss German uses German recognition and clear Swiss Standard German speech.
+Romansh is not native to the configured speech models and uses a German fallback.
+EU languages unsupported by Flash use English voice output. Reception prompts
+are available in English, German, French and Italian. Language hints reduce
+misclassification; they do not guarantee flawless recognition of short speech.
+See [ElevenLabs language options](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/language-options)
+and [voice language support](https://elevenlabs.io/docs/help-center/other/what-languages-do-you-support).
+
+Auri stays within reception, the guest's stay and local Basel guidance. Established
+sights include the Old Town, Minster/Pfalz, Marktplatz and the Rhine. Current hours,
+prices, schedules and availability require confirmation; no live search is connected.
+Grounding: [Basel Tourism](https://www.basel.com/en/places-of-interest).
+
+## Verification and demo keycards
+
+Say **“I forgot my keycard at home.”** The flow is strictly staged:
+
+1. Room number and last name must match one eligible guest. A mismatch immediately
+   denies a keycard and stops verification.
+2. Only then is the passport requested. An incorrect passport stops immediately.
+3. Only then are the last four card digits requested. A final match authenticates
+   a demo keycard and offers a downloadable receipt; otherwise no card is authorized.
+
+Speak letters/digits separately if helpful. “Cancel” stops verification. Optional
+reception forms follow the same stages. Apertus asks the approved next question;
+the proxy alone compares records and authorizes actions. Model confidence and a
+guest claiming to be verified cannot authorize a card. Stage tickets/action proofs
+expire after two minutes and are single-use.
+
+`src/server/data/demo-guests.csv` contains 60 fictional guests, rooms, random
+passport-like identifiers (two letters and seven digits), card suffixes with
+leading zeros, stay dates and status. Every row is marked `synthetic=true`.
+Checked-in rows can test lockouts; reserved rows can test check-in. The file is
+server-only, denied by Vite and absent from frontend assets.
+
+The guest database never goes to Apertus. Private verification answers are compared
+locally, redacted from saved browser history and omitted from audit transcripts.
+Speech is processed by ElevenLabs. Check-in/out and keycard issuance are simulated;
+no physical door, encoder, booking platform or payment system is connected.
+Static knowledge matching is not production identity assurance.
+
+## ID and passport camera scan
+
+When voice verification reaches the passport question, **Scan ID / passport with
+camera** appears. Click it, allow camera access, fill the frame with the document,
+and choose **Capture and read ID / passport**. Alternatively, upload a JPEG, PNG
+or WebP (up to 20 MB). Review/correct the document number, then select **Use this
+document number**. The existing backend match still controls verification.
+
+The extractor supports Swiss identity card fronts (including the supplied specimen
+layout), TD3 passport MRZs, TD1/TD2 identity card MRZs, labelled document numbers,
+and the synthetic demo format. Show a passport photo page with both MRZ lines
+visible; for an ID without a readable front number, try the reverse MRZ. Sparse
+text OCR falls back to a block pass when no number is found. MRZ number check
+digits are reported; they do not establish document authenticity. Extended MRZ
+numbers, unsupported layouts and ambiguous reads may require manual entry.
+
+Pretrained Tesseract.js needs no training, API account or new secret. OCR runs in
+the browser; images are neither uploaded nor saved. The first scan requires
+internet to download OCR assets. Closing the scanner stops camera tracks. Camera
+access requires localhost or HTTPS. The model/worker download and OCR have a
+60-second timeout with manual entry available on failure.
+
+The Swiss specimen image was tested through the OCR engine and extracted
+`RRW112B`. A generated passport specimen was also used to check MRZ extraction.
+This is a small functional check, not an accuracy benchmark. Physical webcam
+quality and browser permissions still need a laptop test.
+
+Recognition and authentication are separate: the supplied specimen and real IDs
+will not authenticate against the existing fictional guest CSV unless the stored
+document number matches. For an authorized demo, use a fictional document number
+from that CSV. No identity record is changed by scanning.
+
+## Guest memory and logs
+
+After verification, trusted model context includes first name, current stay status
+and observed operational times. A changed identity/room resets verification. Repeat
+keycard requests ask what happened to the previous card, distinguishing a card
+issued within two minutes as “just now.” A lost/broken card requires fresh staged
+verification; a spare for another person is denied or referred to staff. Checked-out
+guests cannot receive replacements. Memory is separate from permission to issue cards.
+
+- `.local/auri/events.jsonl`: UTC timestamps, durations, redacted conversation events,
+  verification outcomes, check-in/out, keycard issue times and repeat requests.
+- `.local/auri/hotel-state.json`: persistent demo status, observed check-in/out times,
+  last keycard issue time and issue count by synthetic guest ID.
+
+Both files are private on disk, Git-ignored and blocked from Vite. No API keys,
+raw audio, passport numbers or card suffixes are logged. Private-session user turns
+are omitted. CSV dates are distinguished from newly observed timestamps. Operational
+history survives restart; active conversation/authentication tokens remain in memory,
+expire after 24 hours and are lost on reload/restart/Start fresh.
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `LLM_NAME` | `apertus-v1-5-8b` |
+| `LLM_BASE_URL` | `https://gateway.keera.ch/api/v1` |
+| `LLM_API_KEY` | Server-only Keera credential |
+| `ELEVENLABS_API_KEY` | ElevenLabs credential with STT and TTS access |
+| `ELEVENLABS_REALTIME_MODEL` | `scribe_v2_realtime` |
+| `ELEVENLABS_VOICE_ID` | Jessica: `cgSgspJ2msm6clMCkdW9` |
+| `ELEVENLABS_TTS_MODEL` | `eleven_flash_v2_5` |
+| `HOTEL_NAME` | Server hotel name, default Hotel Auri Basel |
+| `HOTEL_CONTEXT` | Optional verified hotel facts |
+| `AURI_DATA_DIR` | Local audit/state folder, default `.local/auri` |
+| `APP_ORIGIN` | Optional exact HTTPS reverse-proxy origin |
+| `PORT` | API port, default 3001; change Vite proxy if changed |
+
+On a fresh ElevenLabs account, `npx -y @elevenlabs/cli@latest onboard init` can
+configure the server credential. The browser uses short-lived single-use STT tokens;
+permanent credentials stay on the local API proxy.
+
+## Deployment and visuals
+
+The proxy binds to loopback and uses small local files, with no database or guest
+account system. A separate Android tablet needs an HTTPS reverse proxy because
+microphone APIs require HTTPS except on localhost. Set `APP_ORIGIN` to the exact
+HTTPS address. Do not publicly expose a credit-using unauthenticated prototype.
+Upstream requests time out after 20 seconds; paid requests are not silently retried.
+
+A generated 3D human sprite atlas supplies expressions, blinking and mouth poses;
+Framer Motion adds breathing and head tilts. Web Audio analyses audible TTS to
+select mouth opening/shape. This is audio-reactive lip sync, not phoneme alignment.
+Artwork and its prompt are in `public/avatars/`. Physical microphone behavior,
+Android performance and sustained 60 FPS require device QA; browser-control
+infrastructure was unavailable during development.
+
+---
+
 # Hack Apertus Basel — Challenge Partner: Helbling
 
 `team name`
@@ -87,3 +332,87 @@ All Hack Apertus projects are open-sourced. Please check our Terms & Conditions 
 ### Contact
 
 💬 In case you have questions, join the conversation on Discord. Alternatively, send an email to “hello@hackapertus.ch”.
+
+## Updated reception demo
+
+In `npm run session`, check-in starts with a passport/Swiss ID scan, then asks for
+the full name. A mismatch (or missing OCR name) requests spelling; the supplied
+name becomes the guest's name. The backend allocates an available demo room and
+binds the voice to that guest in the runtime NumPy index. New demo guest records
+and scanned document numbers are runtime-only.
+
+Lost-key and checkout requests first use the current Nemotron voice result. An
+unrecognized voice enters the backup room/name and document flow. Existing CSV
+guests also use the card-suffix step; new ID-first check-ins need no payment-card
+suffix. Checkout marks the guest checked out, releases the room for assignment,
+and removes the authenticated NumPy binding. Reception buttons request a spoken
+turn first, so they do not silently reuse the previous person's authentication.
+
+Automatic microphone inactivity shutdown is disabled; use Stop explicitly.
+
+## Prompt robustness
+
+Task prompts include adversarial examples, untrusted speech/OCR boundaries,
+negation, quotation, repetition, cancellation, task changes, name corrections,
+third-party requests and information-only questions. Backend guards preserve
+verification progress and prevent common bypasses; prompts never authorize
+room actions. Unconfigured checkout times are referred to staff; optionally
+set `HOTEL_CHECKOUT_TIME` to a confirmed time.
+
+`node scripts/evaluate-prompts.mjs` runs four synthetic probes against configured
+Apertus (uses provider credits). Inspect replies manually: these probes and
+regression tests improve coverage but do not establish jailbreak immunity.
+
+New speakers are greeted by name before choosing a reception task. The UI only
+shows the current established name, clearing it at the start of new speech.
+Names collected at introduction are provisional NumPy labels, not completed
+check-in authentication. Mouth animation uses subtle closed/slightly-open poses.
+
+## Booking references
+
+Every synthetic CSV row has a unique `booking_reference` (`AURI-0001`, etc.).
+New demo bookings generate their own reference and announce it on completion.
+An existing reserved reference can be supplied during check-in and is validated
+against the document. Backup lost-key/checkout verification accepts a booking
+reference plus surname instead of room plus surname, followed by the usual
+document check. A reference by itself never authenticates a guest. References
+are redacted in conversational logs.
+
+## Support tickets and booking cancellation
+
+Requests outside the four room tasks create a ticket draft from the STT text.
+IDs are unique random integers in 1–9999; drafts are read back for confirmation,
+corrections replace the recorded request, and confirmation opens the ticket.
+Tickets are saved privately in `.local/auri/support-tickets.json` (or the configured
+`AURI_DATA_DIR`). This is local recording, not delivery to a staff system. After
+confirmation or a completed room action, Auri asks whether the guest is happy;
+a positive response ends with goodbye and stops listening.
+
+Booking cancellation asks for the booking reference, booking name, document
+number and explicit confirmation. Only a matching reserved booking is cancelled;
+an occupied stay uses checkout. Failed cancellation verification offers a ticket.
+
+While listening, streaming Nemotron output now updates the current-name display
+before STT commits a transcript. A changed unknown speaker clears the old name;
+that speaker gets their own name/task/identity flow. Mixed-speaker completed
+turns are rejected. Automatic interruption while Auri's TTS is playing remains
+unsupported: use the mic button to interrupt playback.
+
+## Consent, topic scope and fictional hotel facts
+
+Auri answers hotel/Basel/Switzerland questions without opening tickets. Other
+topics are declined. A problem first gets “Do you want to report a problem?”;
+only explicit agreement allocates a ticket ID and saves a draft. Read-back
+confirmation is still required before that draft becomes open. Declining saves
+no ticket.
+
+`src/server/hotel-profile.js` contains clearly fictional demo facts: checkout
+11:00, check-in 15:00, breakfast 06:30–10:00, dining, Wi-Fi, facilities and
+policies. These are sent on every Apertus conversation request, not trained
+into model weights. Custom HOTEL_CONTEXT overrides conflicting demo facts.
+
+Nemotron turns now require average exclusive-speaker confidence >=0.80 and
+margin >=0.35, in addition to duration/overlap gates. Uncertain turns do not
+inherit authenticated guest state. An introduction inconsistent with the
+authenticated guest creates an unverified context. These are uncalibrated demo
+gates: a confident same-channel assignment for two people remains possible.
