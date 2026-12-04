@@ -5,7 +5,7 @@ import { replyTokens } from './realtime';
 import { openLiveMicrophone } from './stt';
 import { VoiceSession } from './session';
 import type { LiveMicrophone } from './stt';
-import type { ReceptionState } from './realtime';
+import type { ReceptionState, OtpChallenge } from './realtime';
 export type Mood = 'idle' | 'listening' | 'thinking' | 'speaking' | 'happy' | 'confused' | 'goodbye';
 export type Message = { role: 'user' | 'assistant'; content: string };
 export const GREETING = hotelGreeting('en');
@@ -110,6 +110,7 @@ export function useConcierge() {
     };
     const onReception = (state: ReceptionState) => {
       endConversation = !!state.endConversation;
+      if (state.otp) { continuous.current = false; setActive(false); }
       turnLanguage = state.replyLanguage || language;
       if (state.displayName !== undefined) setPersonName(state.displayName);
       if (state.history) { stored = state.history; history.current = stored; setMessages(stored); }
@@ -204,6 +205,14 @@ export function useConcierge() {
     try { await voiceSession.current.intent(action); await microphone(true); }
     catch (err) { setError(err instanceof Error ? err.message : 'Please try again.'); }
   };
+  const otpChange = (otp: OtpChallenge | null) => setReceptionState(previous => previous ? { ...previous, otp } : previous);
+  const otpResult = async ({ state, text }: { state: ReceptionState; text: string }) => {
+    cancel(); setReceptionState(state); verifying.current = state.verifying; conversationToken.current = state.conversationToken; receptionReceipt.current = state.receiptToken;
+    history.current = state.history || []; setMessages(history.current); setCaption(text); setHeard(''); setPersonName(state.displayName || ''); setError('');
+    continuous.current = true; setActive(true);
+    const signal = controller.current.signal;
+    try { await speak(text, signal); await finishTurn(signal); } catch (err) { fail(err, signal); }
+  };
   const receptionResult = async (receiptToken: string) => {
     receptionReceipt.current = receiptToken;
     await send(language === 'de' ? 'Bitte bestätige das Ergebnis meiner Rezeptionsanfrage.' : 'Please confirm the result of my reception request.');
@@ -220,5 +229,5 @@ export function useConcierge() {
     continuous.current = true; setActive(true);
     void listenRef.current();
   }, [health?.ready]);
-  return { mood, expression, messages, caption, heard, personName, error, health, language, setLanguage, muted, toggleMute, active, microphone, send, receptionState, receptionResult, receptionIntent, stop, reset, refresh, setError };
+  return { mood, expression, messages, caption, heard, personName, error, health, language, setLanguage, muted, toggleMute, active, microphone, send, receptionState, otpResult, otpChange, receptionResult, receptionIntent, stop, reset, refresh, setError };
 }

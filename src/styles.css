@@ -25,3 +25,34 @@
 .expression-warm.mood-listening .memoji-blink{display:none}
 .expression-concerned .memoji-sprite{background-position:66.666667% 100%}
 .expression-concerned .memoji-blink{display:none}
+
+/* Concierge left; reception and verification right. */
+.app-shell>main{max-width:1180px;width:100%;padding:16px 32px 32px}
+.reception-layout{display:grid;grid-template-columns:minmax(320px,.9fr) minmax(360px,1.1fr);gap:48px;align-items:center;width:100%;margin:20px auto 0}
+.concierge-column{min-width:0;text-align:center}
+.concierge-column .avatar-section{height:365px;width:100%;margin:0}
+.concierge-column .human-scene{top:8px;transform:translateX(-50%)}
+.concierge-column .voice-controls{margin-top:12px}
+.concierge-column .waveform{margin-top:16px}
+.activity-panel{min-width:0;width:100%;min-height:400px;padding:28px;background:#fbfcf8;border:1px solid #dde5d6;border-radius:24px;box-shadow:0 12px 48px #28453508;text-align:left}
+.activity-panel .conversation{margin:0;width:100%;max-width:none}
+.activity-panel .current-person{margin:0 0 14px;font-size:20px;text-align:left}
+.activity-panel .heard-caption{padding:0;margin:0 0 10px;max-width:none}
+.activity-panel .caption{height:auto;min-height:80px;padding:0;justify-content:flex-start;text-align:left}
+.activity-panel .caption p{font-size:20px;line-height:1.55}
+.activity-panel .suggestions{margin-top:24px;max-width:none}
+.activity-panel .suggestion-grid{grid-template-columns:1fr;gap:10px}
+.activity-panel .suggestion-card{padding:14px 16px}
+.activity-panel .suggestion-label{text-align:left;margin-bottom:12px}
+.activity-panel .basel-starter{margin:12px 0 0;padding-left:0}
+.activity-panel .passport-choice{max-width:none;margin:16px 0}
+.activity-panel .voice-authenticated{margin:16px 0}
+.inline-heading,.verification-title{display:flex;align-items:center;gap:10px;margin:18px 0}
+.inline-heading{justify-content:space-between}
+.inline-heading h2,.verification-title h2{margin:0;font:500 21px 'Manrope',sans-serif;letter-spacing:-.5px}
+.inline-reception,.email-verification,.email-enrollment{border-top:1px solid #e1e8dc;margin-top:12px;padding-top:8px;text-align:left}
+.email-verification{color:#486f51}.email-verification p{font-size:14px;line-height:1.6}.email-verification label{display:block;font-size:13px;margin-top:18px}
+.email-verification input{display:block;width:100%;border:1px solid #d5dfcb;border-radius:10px;padding:14px;background:#fff;color:#345a3e;font-size:24px;letter-spacing:8px;text-align:center;margin-top:8px}
+.text-action{display:block;border:0;background:transparent;color:#607852;padding:10px 0;font-size:13px}
+@media(max-width:780px){.app-shell>main{padding:12px 20px 24px}.reception-layout{grid-template-columns:1fr;gap:20px;margin-top:8px;max-width:560px}.concierge-column .avatar-section{height:280px}.concierge-column .human-scene{top:-12px;transform:translateX(-50%) scale(.83);transform-origin:top center}.concierge-column .voice-controls{margin-top:2px}.activity-panel{padding:22px;min-height:280px;border-radius:20px}.activity-panel .caption p{font-size:18px}}
+@media(min-width:781px) and (max-height:800px){.reception-layout{margin-top:10px;gap:28px}.concierge-column .avatar-section{height:300px}.concierge-column .human-scene{top:-4px;transform:translateX(-50%) scale(.88);transform-origin:top center}.activity-panel{min-height:350px;padding:24px}.app-shell>main>h1{font-size:38px;margin:8px 0}}

@@ -416,3 +416,31 @@ margin >=0.35, in addition to duration/overlap gates. Uncertain turns do not
 inherit authenticated guest state. An introduction inconsistent with the
 authenticated guest creates an unverified context. These are uncalibrated demo
 gates: a confident same-channel assignment for two people remains possible.
+
+### Brevo email verification
+
+`npm run session` enables email OTP by default (`OTP_REQUIRED=1`). Register the
+guest's email in the right-hand panel during check-in. For seeded guests, fill
+the `email` column in `src/server/data/demo-guests.csv` with a real address before
+starting the demo; existing persisted guest records also need that address.
+
+Configure `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (an active verified Brevo sender),
+and optionally `BREVO_SENDER_NAME` in the private `.env`. Restart the session
+after changing configuration. The avatar is on the left; document scans and
+email verification appear on the right, stacking below the avatar on mobile.
+
+After Nemotron recognizes a guest requesting checkout or a replacement keycard,
+the backend sends a real six-digit email through Brevo. Backup identity checks
+require the same email step. No room is released or keycard issued until the
+correct code is entered in the panel. Missing email/configuration or delivery
+failure blocks the action. Check-in needs no OTP.
+
+Codes expire after five minutes, allow five wrong attempts, and can be resent
+after 60 seconds. They are single-use, bound to the guest/action/current voice
+turn, stored as keyed hashes in memory, and never returned to the browser or
+passed to Apertus. Starting another voice turn invalidates the previous code;
+request authentication again if the speaker changes. A server restart clears
+pending codes. API acceptance of an email does not guarantee inbox delivery;
+check spam and Brevo delivery logs. This demo still relies on demo voice and
+document checks; email OTP adds a second step but does not turn those into
+production identity proofing.

@@ -86,3 +86,55 @@ test('NVIDIA demo authenticates two guests once, recognizes returns, rejects thi
   assert.equal(untrusted.stage, 'identity');
   await post('session/reset', { sessionToken }); assert.equal(bindings.size, 0);
 });
+
+test('email OTP gates voice checkout and replacement keys, including backup authentication', async t => {
+  const bindings = new Map(); let channel = 0, mail;
+  const bridge = { ready: true, async request(op, stream, data) {
+    if (op === 'finish') return { status: 'accepted', channel, identity: { authenticated: bindings.has(`${stream}:${channel}`) } };
+    if (op === 'bind') bindings.set(`${stream}:${data.channel}`, data);
+    if (op === 'unbind') bindings.delete(`${stream}:${data.channel}`);
+    return {};
+  } };
+  const env = { AURI_SESSION_MODE: '1', OTP_REQUIRED: '1', BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com', LLM_NAME: 'test', LLM_BASE_URL: 'https://llm.invalid', LLM_API_KEY: 'test' };
+  const app = createApp(env, async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.includes('brevo.com')) { mail = body; return Response.json({ messageId: 'test' }, { status: 201 }); }
+    const approved = body.messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: approved.startsWith('Approved question: ') ? approved.slice(19) : 'Hello.' } }] });
+  }, undefined, bridge);
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/`;
+  const post = async (route, data, status = 200) => {
+    const response = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    assert.equal(response.status, status, await response.clone().text()); return response.json();
+  };
+  const { sessionToken } = await post('session/open', {});
+  const turn = async text => {
+    const { captureToken } = await post('session/begin', { sessionToken });
+    await fetch(base + 'session/audio', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Capture-Token': captureToken, 'X-Audio-Sequence': '0' }, body: Buffer.alloc(6400) });
+    const { voiceTurnToken } = await post('session/finish', { captureToken, text });
+    return post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken });
+  };
+  await turn('Hello my name is Test Guest');
+  const checkin = await turn('I want to check in');
+  await post('chat', { messages: [{ role: 'user', content: 'OTP12345' }], scanContextToken: checkin.scanContextToken, documentData: { number: 'OTP12345', name: 'Test Guest' } });
+  const email = await turn('My name is Test Guest'); assert.equal(email.stage, 'email');
+  const stay = await post('chat', { messages: [{ role: 'user', content: 'guest@example.com' }], scanContextToken: email.scanContextToken });
+  assert.ok(stay.completed.keycard); assert.equal(bindings.size, 1);
+  const pending = await turn('I want to check out');
+  assert.equal(pending.completed, null); assert.equal(pending.otp.status, 'pending');
+  const code = mail.textContent.match(/code is (\d{6})/)[1];
+  await post('otp/verify', { id: pending.otp.id, code: code === '000000' ? '000001' : '000000' }, 409);
+  assert.equal(bindings.size, 1);
+  const done = await post('otp/verify', { id: pending.otp.id, code });
+  assert.equal(done.state.completed.action, 'check_out'); assert.equal(bindings.size, 0);
+  await post('otp/verify', { id: pending.otp.id, code }, 409);
+
+  // Another checked-in guest has no email: backup details cannot issue a card.
+  channel = 1; const guest = readDemoGuests().find(g => g.status === 'checked_in');
+  await turn('Hello my name is Backup Guest');
+  await turn('I lost my keycard'); await turn(`Room ${guest.room_number}, last name ${guest.last_name}`);
+  await turn(guest.passport_number); const backup = await turn(guest.credit_card_last4);
+  assert.equal(backup.completed, null); assert.equal(backup.otp.status, 'missing_email'); assert.equal(bindings.size, 0);
+});

@@ -55,6 +55,7 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         } else if (guest && voiceAuthenticated && intent) {
           if (/spare|extra|friend|someone|ersatz.*freund/i.test(text)) return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, reply: 'Please ask reception staff for an additional card for another person.' };
           const completed = frontDesk.voiceAction(session.receiptToken, intent);
+          if (completed.body.secondFactorRequired) return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, secondFactor: completed.body, reply: 'Your voice is recognized. Please verify your email code.' };
           if (!completed.body.completed) return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, reply: 'Please contact reception staff for this request.' };
           session.receiptToken = completed.body.receiptToken;
           session.awaitingCardReason = false;
@@ -119,6 +120,7 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         if (result.status !== 200) return deny();
         if (result.body.verified) {
           const completed = frontDesk.complete({ action: session.action, verificationToken: result.body.verificationToken });
+          if (completed.body.secondFactorRequired) return { token, handled: true, privateHistory: true, secondFactor: completed.body, reply: 'Your details match. Please verify the code sent to your registered email.' };
           if (!completed.body.completed) return deny();
           session.finished = true; session.receiptToken = completed.body.receiptToken; session.expires = now() + 86400000;
           return { token, handled: true, privateHistory: true, receiptToken: session.receiptToken, completed: completed.body, reply: session.action === 'check_out' ? 'Your backup details match. You are checked out and your room is free.' : 'Your backup details match. Your replacement demo keycard is ready.' };
@@ -129,6 +131,7 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
       session.finished = true; session.checkpointToken = '';
       if (!result.body.verified) return deny();
       const completed = frontDesk.complete({ action: session.action, verificationToken: result.body.verificationToken });
+      if (completed.body.secondFactorRequired) return { token, handled: true, privateHistory: true, secondFactor: completed.body, reply: 'Your details match. Please verify the code sent to your registered email.' };
       if (!completed.body.completed) return deny();
       session.receiptToken = completed.body.receiptToken; session.expires = now() + 86400000;
       const reply = session.lang === 'fr' ? session.action === 'check_out' ? 'Votre identité est vérifiée et votre départ de démonstration est terminé.' : 'Votre identité est vérifiée ; votre carte de démonstration est authentifiée et prête à être récupérée.' : session.lang === 'it' ? session.action === 'check_out' ? 'La sua identità è verificata e il check-out dimostrativo è completato.' : 'La sua identità è verificata; la tessera dimostrativa è autenticata e pronta per il ritiro.' : session.action === 'check_out' ? session.lang === 'de' ? 'Ihre Identität wurde verifiziert und der Demo-Check-out ist abgeschlossen.' : 'Your identity is verified and your demo check-out is complete.' : session.lang === 'de' ? 'Ihre Identität wurde verifiziert; Ihre Demo-Schlüsselkarte ist authentifiziert und kann abgeholt werden.' : 'Your identity is verified; your demo keycard is now authenticated and ready for you to collect.';

@@ -15,10 +15,11 @@ export function readDemoGuests() {
     return row;
   });
 }
-export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store) {
+export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store, options = {}) {
   const records = guests.map(guest => ({ ...guest }));
   store?.hydrate(records);
   store?.save(records);
+  const secondFactorApproved = new Set();
   const checkpoints = new Map();
   const proofs = new Map(), receipts = new Map(), attempts = new Map();
   const prune = () => { for (const map of [proofs, receipts, attempts, checkpoints]) for (const [key, value] of map) if (value.expires <= now()) map.delete(key); };
@@ -78,6 +79,8 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       prune();
       const proof = proofs.get(input?.verificationToken);
       if (!proof || input.action !== proof.action) return { status: 403, body: { error: 'Verify your details again before completing this request.' } };
+      if (options.requireOtp && ['lockout', 'check_out'].includes(proof.action) && !secondFactorApproved.has(input.verificationToken)) { proof.expires = now() + 300000; return { status: 200, body: { secondFactorRequired: true, verificationToken: input.verificationToken, action: proof.action } }; }
+      secondFactorApproved.delete(input.verificationToken);
       proofs.delete(input.verificationToken); // Every authorization is single-use.
       if (!eligible(proof.guest, proof.action)) return { status: 409, body: { error: 'This request can no longer be completed. Please contact reception staff.' } };
       const timestamp = new Date(now()).toISOString();
@@ -97,11 +100,12 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       if (!guest) return false;
       guest.status = 'cancelled'; store?.save(records); store?.log('reception.booking_cancelled', { guestId: guest.guest_id }); return true;
     },
-    demoCheckin(documentNumber, fullName, reference = '') {
+    demoCheckin(documentNumber, fullName, reference = '', email = '') {
       if (records.some(guest => guest.status === 'checked_in' && normalize(guest.passport_number) === normalize(documentNumber))) return { status: 409, body: { error: 'This document is already checked in. Please ask for a replacement keycard instead.' } };
       if (reference) {
         const reserved = records.find(guest => normalize(guest.booking_reference || '') === normalize(reference) && guest.status === 'reserved');
         if (!reserved || normalize(reserved.passport_number) !== normalize(documentNumber)) return invalid;
+        if (email) reserved.email = email;
         const parts = fullName.trim().split(/\s+/); reserved.first_name = parts.slice(0, -1).join(' ') || parts[0]; reserved.last_name = parts.at(-1);
         if (records.some(guest => guest.status === 'checked_in' && guest.room_number === reserved.room_number)) return { status: 409, body: { error: 'Please contact reception for a new room assignment.' } };
         return this.complete({ action: 'check_in', verificationToken: proofFor(reserved, 'check_in').body.verificationToken });
@@ -110,9 +114,25 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       const room = Array.from({ length: 60 }, (_, i) => String(101 + i)).find(room => !occupied.has(room));
       if (!room) return { status: 409, body: { error: 'No demo rooms are available. Please contact reception.' } };
       const parts = fullName.trim().split(/\s+/);
-      const guest = { guest_id: `session-${randomBytes(8).toString('hex')}`, booking_reference: `AURI-${randomBytes(4).toString('hex').toUpperCase()}`, first_name: parts.slice(0, -1).join(' ') || parts[0], last_name: parts.at(-1), room_number: room, passport_number: documentNumber, credit_card_last4: '', status: 'reserved', synthetic: 'true' };
+      const guest = { guest_id: `session-${randomBytes(8).toString('hex')}`, email, booking_reference: `AURI-${randomBytes(4).toString('hex').toUpperCase()}`, first_name: parts.slice(0, -1).join(' ') || parts[0], last_name: parts.at(-1), room_number: room, passport_number: documentNumber, credit_card_last4: '', status: 'reserved', synthetic: 'true' };
       records.push(guest);
       return this.complete({ action: 'check_in', verificationToken: proofFor(guest, 'check_in').body.verificationToken });
+    },
+    guestForProof(verificationToken) {
+      prune(); const proof = proofs.get(verificationToken); if (!proof) return null;
+      const guest = proof.guest;
+      return { guestId: guest.guest_id, firstName: guest.first_name, lastName: guest.last_name, email: guest.email || '', status: guest.status };
+    },
+    completeAfterOtp(verificationToken, action, guestId) {
+      prune(); const proof = proofs.get(verificationToken);
+      if (!proof || proof.guest.guest_id !== guestId || proof.action !== action) return { status: 403, body: { error: 'Verification expired. Please start again.' } };
+      secondFactorApproved.add(verificationToken);
+      try { return this.complete({ verificationToken, action }); } finally { secondFactorApproved.delete(verificationToken); }
+    },
+    voiceActionAfterOtp(receiptToken, action, guestId) {
+      prune(); const receipt = receipts.get(receiptToken);
+      if (!receipt || receipt.guest.guest_id !== guestId || !ACTIONS.has(action) || !eligible(receipt.guest, action)) return { status: 403, body: { error: 'The stay is no longer eligible for this request.' } };
+      return this.completeAfterOtp(proofFor(receipt.guest, action).body.verificationToken, action, guestId);
     },
     voiceAction(receiptToken, action) {
       prune();
@@ -125,7 +145,7 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       prune(); const receipt = receipts.get(receiptToken);
       if (!receipt) return null;
       const guest = receipt.guest;
-      return { guestId: guest.guest_id, bookingReference: guest.booking_reference || '', firstName: guest.first_name, lastName: guest.last_name, roomNumber: guest.room_number, status: guest.status, lastKeycardIssuedAt: guest.lastKeycardIssuedAt || null, keycardIssueCount: guest.keycardIssueCount || 0 };
+      return { guestId: guest.guest_id, bookingReference: guest.booking_reference || '', email: guest.email || '', firstName: guest.first_name, lastName: guest.last_name, roomNumber: guest.room_number, status: guest.status, lastKeycardIssuedAt: guest.lastKeycardIssuedAt || null, keycardIssueCount: guest.keycardIssueCount || 0 };
     },
     context(receiptToken) {
       prune(); const receipt = typeof receiptToken === 'string' ? receipts.get(receiptToken) : null;

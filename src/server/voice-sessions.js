@@ -18,6 +18,7 @@ export function createVoiceSessions(bridge, now = Date.now) {
     },
     async begin(key) {
       const session = needSession(key);
+      session.activeContext = null; session.voiceEpoch = (session.voiceEpoch || 0) + 1;
       if (session.capture) { captures.delete(session.capture); await bridge.request('cancel', key); }
       await bridge.request('begin', key);
       const capture = token(); session.capture = capture;
@@ -53,12 +54,14 @@ export function createVoiceSessions(bridge, now = Date.now) {
       context.voiceAuthenticated = context.channel >= 0 && !!result.identity?.authenticated;
       const action = entry.session.pendingAction; entry.session.pendingAction = null;
       if (action) { if (action !== 'check_in') context.checkin = null; text = ({ check_in: 'I would like to check in. ', check_out: 'I would like to check out. ', lockout: 'I lost my keycard. ' })[action] + text; }
+      entry.session.activeContext = context;
       const proof = token(); proofs.set(proof, { context, text, expires: now() + 120000 });
       return { voiceTurnToken: proof, text };
     },
+    isActive(context) { return contexts.get(context.key) === context && context.session.activeContext === context; },
     unverified(context, name) {
       const fresh = { key: token(), session: context.session, channel: -1, conversationToken: '', receiptToken: '', history: [], verifying: false, busy: false, voiceAuthenticated: false, claimedName: name };
-      contexts.set(fresh.key, fresh); context.session.speakers.set(context.channel, fresh); return fresh;
+      contexts.set(fresh.key, fresh); context.session.speakers.set(context.channel, fresh); context.session.activeContext = fresh; return fresh;
     },
     consume(proof, text) {
       const item = proofs.get(proof); proofs.delete(proof);
@@ -67,7 +70,7 @@ export function createVoiceSessions(bridge, now = Date.now) {
     },
     scan(key) {
       const context = contexts.get(key);
-      if (!context?.verifying || context.stage !== 'passport') throw failure('The passport step is no longer active. Please speak again.');
+      if (!context?.verifying || !['passport', 'email'].includes(context.stage)) throw failure('The passport step is no longer active. Please speak again.');
       return context;
     },
     async label(context, name) {

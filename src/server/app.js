@@ -2,6 +2,7 @@ import { HOTEL_NAME } from '../shared/hotel.ts';
 import { createHotelStore } from './hotel-store.js';
 import { isAllowedLanguage, spokenLanguage, languageInstruction, transcriptAllowed } from '../shared/languages.ts';
 import express from 'express';
+import { createEmailOtp } from './email-otp.js';
 import { createSupportDesk } from './support-desk.js';
 import { bookingReference } from './booking-reference.js';
 import { establishName } from './introduction.js';
@@ -23,12 +24,27 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
   const app = express();
   const store = createHotelStore(env.AURI_DATA_DIR);
   const hotelName = env.HOTEL_NAME || HOTEL_NAME;
-  const frontDesk = createFrontDesk(undefined, Date.now, store);
+  const otpRequired = env.OTP_REQUIRED === '1';
+  const frontDesk = createFrontDesk(undefined, Date.now, store, { requireOtp: otpRequired });
   const dialogue = createReceptionDialogue(frontDesk, Date.now, store);
   const supportDesk = createSupportDesk(env.AURI_DATA_DIR);
   const sessionMode = env.AURI_SESSION_MODE === '1';
   const nemotron = sessionMode ? nemotronBridge || createNemotronBridge(env) : null;
   const voiceSessions = nemotron ? createVoiceSessions(nemotron) : null;
+  const emailOtp = createEmailOtp(env, {
+    isActive: context => !!voiceSessions?.isActive(context),
+    completeAction: async (context, action, guestId, proof) => {
+      const result = proof ? frontDesk.completeAfterOtp(proof, action, guestId) : frontDesk.voiceActionAfterOtp(context.receiptToken, action, guestId);
+      if (!result.body.completed) throw Object.assign(new Error(result.body.error || 'The request is no longer eligible.'), { status: 409 });
+      const guest = frontDesk.guestSession(result.body.receiptToken);
+      await voiceSessions.bind(context, guest?.status === 'checked_out' ? null : guest);
+      context.receiptToken = result.body.receiptToken; context.conversationToken = ''; context.verifying = false; context.stage = null;
+      context.voiceAuthenticated = guest?.status !== 'checked_out'; context.service = { stage: 'happy' };
+      const text = action === 'check_out' ? 'Email verified. You are checked out and your room is free. Are you happy with that?' : `Email verified. Your replacement keycard for room ${result.body.keycard.roomNumber} is ready. Are you happy with that?`;
+      context.history = [...context.history, { role: 'assistant', content: text }].slice(-20);
+      return { text, state: { displayName: context.claimedName || '', verifying: false, conversationToken: '', receiptToken: context.receiptToken, completed: result.body, history: context.history } };
+    },
+  }, request);
   app.locals.closeVoiceSession = () => nemotron?.close?.();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -63,7 +79,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     next();
   });
   const missing = () => ['LLM_NAME', 'LLM_BASE_URL', 'LLM_API_KEY', 'ELEVENLABS_API_KEY'].filter(key => !env[key]);
-  app.get('/api/health', (_req, res) => res.json({ ready: !missing().length && (!sessionMode || nemotron.ready), missing: missing(), hotelName, sessionMode, sessionError: nemotron?.error || '' }));
+  app.get('/api/health', (_req, res) => res.json({ ready: !missing().length && (!sessionMode || nemotron.ready), missing: missing(), hotelName, sessionMode, otpRequired, emailConfigured: !!env.BREVO_API_KEY && !!env.BREVO_SENDER_EMAIL, sessionError: nemotron?.error || '' }));
   app.use('/api/session', (_req, res, next) => {
     if (!voiceSessions) return res.status(404).json({ error: 'Start the demo with npm run session.' });
     if (!nemotron.ready) return res.status(503).json({ error: nemotron.error || 'NVIDIA voice model is loading. Please wait.' });
@@ -128,6 +144,9 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       throw error;
     } finally { clearTimeout(timer); res.off('close', cancel); }
   }
+  app.post('/api/otp/verify', async (req, res) => res.json(await emailOtp.verify(req.body.id, req.body.code)));
+  app.post('/api/otp/resend', async (req, res) => res.json(await emailOtp.resend(req.body.id, (context, proof) => proof ? frontDesk.guestForProof(proof) : frontDesk.guestSession(context.receiptToken))));
+  app.post('/api/otp/cancel', (req, res) => { emailOtp.cancel(req.body.id); res.json({ ok: true }); });
   app.post('/api/realtime-token', requireConfig(['ELEVENLABS_API_KEY']), async (_req, res) => {
     const data = await voiceRequest(res, options => eleven.tokens.singleUse.create('realtime_scribe', {}, options));
     res.json({ token: data.token, model: env.ELEVENLABS_REALTIME_MODEL || 'scribe_v2_realtime' });
@@ -202,7 +221,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       if (voiceContext?.verifying) { reception.question = voiceContext.history.at(-1)?.content || 'Please repeat your answer.'; if (guarded) reception.question = `${guarded} ${reception.question}`; }
     } else if (voiceContext && isCancel(utterance)) {
       dialogue.advance(voiceContext.conversationToken, '', language, req.socket.remoteAddress, true);
-      voiceContext.checkin = null;
+      voiceContext.checkin = null; emailOtp.cancelContext(voiceContext);
       if (voiceContext.service?.stage === 'confirm-ticket') supportDesk.advance(voiceContext, 'cancel', '', frontDesk);
       voiceContext.service = null;
       reception = { token: '', handled: true, privateHistory: true, receiptToken: voiceContext.receiptToken, reply: 'Your pending request is cancelled.' };
@@ -218,15 +237,26 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     }
     if (voiceContext && !reception) reception = supportDesk.advance(voiceContext, utterance, requestedAction, frontDesk);
     if (voiceContext && !reception) {
-      reception = voiceContext.channel < 0 && receptionIntent(messages.at(-1).content) === 'check_in' ? { token: '', handled: true, privateHistory: true, reply: 'Please say a full sentence so I can remember your voice for check-in.' } : voiceContext.verifying && voiceContext.activeAction && voiceContext.activeAction !== 'check_in' && !requestedAction ? null : advanceSessionCheckin(voiceContext, messages.at(-1).content, req.body.documentData, frontDesk);
-      if (!reception && voiceContext.voiceAuthenticated && voiceContext.receiptToken && ['lockout', 'check_out'].includes(requestedAction)) {
+      reception = voiceContext.channel < 0 && receptionIntent(messages.at(-1).content) === 'check_in' ? { token: '', handled: true, privateHistory: true, reply: 'Please say a full sentence so I can remember your voice for check-in.' } : voiceContext.verifying && voiceContext.activeAction && voiceContext.activeAction !== 'check_in' && !requestedAction ? null : advanceSessionCheckin(voiceContext, messages.at(-1).content, req.body.documentData, frontDesk, { requireEmail: otpRequired });
+      if (!reception && voiceContext.voiceAuthenticated && req.body.voiceTurnToken && voiceContext.receiptToken && ['lockout', 'check_out'].includes(requestedAction)) {
         const action = requestedAction;
+        if (otpRequired) {
+          const otp = await emailOtp.start(voiceContext, frontDesk.guestSession(voiceContext.receiptToken), action);
+          reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, otp, reply: otp.status === 'pending' ? `Your voice is recognized. Enter the verification code emailed to ${otp.maskedEmail} in the panel.` : otp.message };
+        } else {
         const result = frontDesk.voiceAction(voiceContext.receiptToken, action);
         reception = { token: '', handled: true, privateHistory: true, receiptToken: voiceContext.receiptToken, reply: result.body.error || 'Your voice is recognized.' };
         if (result.body.completed) reception = { ...reception, receiptToken: result.body.receiptToken, completed: result.body, reply: action === 'check_out' ? 'Your voice is recognized. You are checked out and your room is now free.' : `Your voice is recognized. Your replacement demo keycard for room ${result.body.keycard.roomNumber} is ready.` };
+        }
       }
     }
     reception ||= dialogue.advance(req.body.conversationToken, messages.at(-1).content, language, req.socket.remoteAddress, false, !!req.body.voiceTurnToken && !!voiceContext?.voiceAuthenticated);
+    if (reception?.secondFactor && voiceContext && otpRequired) {
+      const factor = reception.secondFactor;
+      const otp = await emailOtp.start(voiceContext, frontDesk.guestForProof(factor.verificationToken), factor.action, factor.verificationToken);
+      reception.otp = otp;
+      reception.reply = otp.status === 'pending' ? `Your details match. Enter the verification code emailed to ${otp.maskedEmail} in the panel.` : otp.message;
+    }
     if (reception?.handled) {
       let text = reception.reply;
       const empathize = requestedAction === 'lockout' && voiceContext && !voiceContext.lostConcernAcknowledged;
@@ -249,7 +279,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       if (reception.completed && voiceContext) voiceContext.lostConcernAcknowledged = false;
       store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
       await remember(text, reception);
-      const state = { type: 'reception', ...(voiceContext ? { displayName: voiceContext.claimedName || '', scanContextToken: reception.stage === 'passport' ? voiceContext.key : '', history: voiceContext.history } : {}), stage: reception.stage || null, replyLanguage: reception.replyLanguage || 'en', verifying: !!reception.question, conversationToken: reception.token, receiptToken: reception.receiptToken || '', completed: reception.completed || null, endConversation: !!reception.endConversation };
+      const state = { type: 'reception', ...(voiceContext ? { displayName: voiceContext.claimedName || '', scanContextToken: ['passport', 'email'].includes(reception.stage) ? voiceContext.key : '', history: voiceContext.history } : {}), stage: reception.stage || null, replyLanguage: reception.replyLanguage || 'en', verifying: !!reception.question, conversationToken: reception.token, receiptToken: reception.receiptToken || '', completed: reception.completed || null, otp: reception.otp || null, endConversation: !!reception.endConversation };
       if (streaming) {
         textStream(res);
         res.write(JSON.stringify(state) + '\n'); res.write(JSON.stringify({ type: 'text', text }) + '\n');
