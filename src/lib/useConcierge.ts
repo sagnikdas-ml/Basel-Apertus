@@ -25,7 +25,7 @@ export function useConcierge() {
   const [personName, setPersonName] = useState('');
   const [error, setError] = useState('');
   const [health, setHealth] = useState<Health | null>(null);
-  const [language, setLanguage] = useState<string>('auto');
+  const [language, setLanguage] = useState<string>('en');
   const [muted, setMuted] = useState(false);
   const [active, setActive] = useState(false);
   const engine = useRef(new AudioEngine());
