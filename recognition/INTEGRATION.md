@@ -19,3 +19,10 @@ Muhid's shared script uses one averaged enrollment embedding and a single cosine
 ## Compatibility notes
 
 Do not merge `requirements.txt` into the team's root requirements blindly. This voice service pins SpeechBrain and a CPU PyTorch installation (via `install_speaker.sh`) and is designed for its **own virtual environment**. No embedding, model, media, `.env`, or secret is included in the Git package. If running on a different host, change host/private-network routing as appropriate; never expose the experimental biometric API publicly.
+
+
+## UI role separation
+
+The public-facing demo (`/guest`) is LOCALHOST-ONLY and does not transmit any privileged token. All enrollment/deletion functionality stays in the staff diagnostics (`/admin`). This is UI separation for a hackathon, not authentication of real hotel staff.
+
+For a real guest-facing frontend, do not call `/api/local-demo/verify`. Instead, let the hotel FastAPI backend authenticate the session, resolve a booking-bound guest identifier, enforce rate limits, and call the private voiceprint service using the secret in its own environment. Authorization for a room key must be independent of voice similarity.

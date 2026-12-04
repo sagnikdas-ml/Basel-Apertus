@@ -88,7 +88,7 @@ class ECAPAEmbedder:
                 raise RuntimeError(
                     "Install optional speaker dependencies: bash install_speaker.sh"
                 ) from exc
-            cache_dir = Path(os.getenv("VOICEPRINT_MODEL_CACHE", "./models/speechbrain-ecapa"))
+            cache_dir = _project_path(os.getenv("VOICEPRINT_MODEL_CACHE", "models/speechbrain-ecapa"))
             cache_dir.mkdir(parents=True, exist_ok=True)
             self._model = EncoderClassifier.from_hparams(
                 source=self.MODEL_ID,
@@ -106,16 +106,40 @@ class ECAPAEmbedder:
             return _normalized(model.encode_batch(signal, normalize=False).cpu().numpy())
 
 
+def _project_path(value: str) -> Path:
+    """Anchor relative configured paths to recognition/, never the shell working dir."""
+    candidate = Path(value).expanduser()
+    return (candidate if candidate.is_absolute()
+            else Path(__file__).resolve().parent.parent / candidate).resolve()
+
+
 class VoiceprintStore:
     def __init__(self, path: str):
         self.path = Path(path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # SQLite is the source of truth. This revision counter keeps a NumPy
+        # read cache synchronized even when another worker changes the database.
+        self._cache_lock = threading.RLock()
+        self._cache_revision = -1
+        self._cache_ids: tuple[str, ...] = ()
+        self._cache_matrix = np.empty((0, 0, 0), dtype=np.float32)
+        self._cache_expiry = np.empty((0,), dtype=np.int64)
         with self._db() as con:
             con.execute("""CREATE TABLE IF NOT EXISTS templates (
                 guest_id TEXT PRIMARY KEY,
                 vectors_json TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             )""")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_templates_expiry ON templates(expires_at)")
+            con.execute("""CREATE TABLE IF NOT EXISTS store_meta (
+                key TEXT PRIMARY KEY, revision INTEGER NOT NULL
+            )""")
+            con.execute("INSERT OR IGNORE INTO store_meta(key,revision) VALUES('templates',0)")
+            for event in ('INSERT', 'UPDATE', 'DELETE'):
+                con.execute(f"""CREATE TRIGGER IF NOT EXISTS templates_rev_{event.lower()}
+                    AFTER {event} ON templates BEGIN
+                    UPDATE store_meta SET revision=revision+1 WHERE key='templates';
+                END""")
         if os.name == "posix":
             os.chmod(self.path, 0o600)
 
@@ -137,6 +161,88 @@ class VoiceprintStore:
         if not row or row[1] <= int(datetime.now(timezone.utc).timestamp()):
             return None
         return [_normalized(np.asarray(x, dtype=np.float32)) for x in json.loads(row[0])]
+
+    def list_profiles(self) -> list[dict]:
+        """Staff metadata only: no raw vectors or audio leave storage."""
+        now = int(datetime.now(timezone.utc).timestamp())
+        with self._db() as con:
+            rows = con.execute(
+                "SELECT guest_id,vectors_json,expires_at FROM templates "
+                "WHERE expires_at>? ORDER BY guest_id", (now,)
+            ).fetchall()
+        return [{"guest_id": gid, "samples": len(json.loads(raw)),
+                 "expires_at_utc": datetime.fromtimestamp(expiry, timezone.utc).isoformat()}
+                for gid, raw, expiry in rows]
+
+    def _snapshot(self) -> tuple[tuple[str, ...], np.ndarray, np.ndarray]:
+        """Revision-checked NumPy cache: exact, vectorized cohort comparisons.
+
+        Rebuild only when enrollment/delete changes. The metadata revision is
+        updated by SQLite triggers, so changes from other processes are seen.
+        Expired entries are masked at query time, without a full rebuild.
+        """
+        with self._cache_lock:
+            with self._db() as con:
+                revision = con.execute(
+                    "SELECT revision FROM store_meta WHERE key='templates'"
+                ).fetchone()[0]
+                if revision != self._cache_revision:
+                    rows = con.execute(
+                        "SELECT guest_id,vectors_json,expires_at FROM templates ORDER BY guest_id"
+                    ).fetchall()
+                    ids, vectors, expiry = [], [], []
+                    dim = None
+                    for gid, raw, exp in rows:
+                        arr = np.stack([_normalized(np.array(v, dtype=np.float32))
+                                        for v in json.loads(raw)])
+                        if dim is None:
+                            dim = arr.shape
+                        if arr.shape != dim:
+                            # No corrupt or mismatched vectors may enter the index.
+                            raise AudioError('Voiceprint database contains inconsistent embedding dimensions.')
+                        ids.append(gid)
+                        vectors.append(arr)
+                        expiry.append(exp)
+                    self._cache_ids = tuple(ids)
+                    self._cache_matrix = (np.stack(vectors) if vectors
+                                          else np.empty((0, 0, 0), dtype=np.float32))
+                    self._cache_expiry = np.asarray(expiry, dtype=np.int64)
+                    self._cache_revision = revision
+            return self._cache_ids, self._cache_matrix, self._cache_expiry
+
+    def strongest_competitor(self, probe: np.ndarray, exclude_guest_id: str) -> tuple[str, float] | None:
+        """Find the strongest other enrolled guest, EXACTLY, via vectorized NumPy.
+
+        Cost O(number_of_enrolled_guests * samples_per_guest * embedding_size),
+        but computed in optimized NumPy over RAM-resident unit vectors, rather
+        than parsing all SQLite JSON and looping over guests on every request.
+        No approximate indexing: cohort-margin decision semantics stay intact.
+        """
+        probe = _normalized(probe)
+        ids, vectors, expiries = self._snapshot()
+        if not ids:
+            return None
+        eligible = ((expiries > int(datetime.now(timezone.utc).timestamp())) &
+                    (np.asarray(ids) != exclude_guest_id))
+        if not np.any(eligible):
+            return None
+        relevant = vectors[eligible]
+        # Equivalent to median([cosine(probe, ref) for ref in guest_refs])
+        # with the same normalized reference vectors.
+        scores = np.clip(np.einsum('nkd,d->nk', relevant, probe), -1.0, 1.0)
+        medians = np.median(scores, axis=1)
+        highest = int(np.argmax(medians))
+        return str(np.asarray(ids)[eligible][highest]), float(medians[highest])
+
+    def index_info(self) -> dict:
+        ids, vectors, expiries = self._snapshot()
+        active = expiries > int(datetime.now(timezone.utc).timestamp())
+        return {"database_path": str(self.path), "storage": "SQLite (one row per guest)",
+                "index": "revision-aware in-memory NumPy matrix; exact comparisons",
+                "enrolled_guests": int(np.sum(active)),
+                "enrollment_vectors": int(np.sum(active) * (vectors.shape[1] if vectors.ndim == 3 else 0)),
+                "index_size_bytes": int(vectors.nbytes),
+                "raw_audio_stored": False}
 
     def others(self, exclude_guest_id: str) -> dict[str, list[np.ndarray]]:
         now = int(datetime.now(timezone.utc).timestamp())
@@ -161,13 +267,16 @@ class VoiceprintService:
     """Scores audio against claimed identity. Results are research-only, NOT authorization."""
 
     def __init__(self, embedder, store: VoiceprintStore, threshold=0.55,
-                 review_band=0.08, min_cohort_margin=0.04, enroll_min_pair=0.35):
+                 review_band=0.08, min_cohort_margin=0.04, enroll_min_pair=0.35, decision_policy="strict"):
         self.embedder = embedder
         self.store = store
         self.threshold = float(threshold)       # UNCALIBRATED heuristic. See README.
         self.review_band = float(review_band)
         self.min_cohort_margin = float(min_cohort_margin)
         self.enroll_min_pair = float(enroll_min_pair)
+        if decision_policy not in {"strict", "consensus"}:
+            raise ValueError("decision_policy must be strict or consensus")
+        self.decision_policy = decision_policy
 
     def enroll(self, guest_id: str, audios: list[bytes], ttl_hours=48) -> dict:
         if len(audios) != 3:
@@ -195,24 +304,37 @@ class VoiceprintService:
         if references is None:
             return {"guest_id": guest_id, "status": "review", "reason": "unknown_or_expired_guest",
                     "scores": [], "calibrated_probability": None, "authorizes_room_access": False}
-        refs_other = self.store.others(guest_id)
+        # Load references once; for each live utterance the exact cohort
+        # comparison uses a revision-aware NumPy matrix, never a Python loop.
+        reference_matrix = np.stack(references)
         scores = []
         margins = []
+        competitor_ids = []
         for audio in audios:
             probe = _normalized(self.embedder.encode(audio))
-            own_score = float(np.median([cosine(probe, ref) for ref in references]))
+            own_score = float(np.median(np.clip(reference_matrix @ probe, -1.0, 1.0)))
             scores.append(own_score)
-            if refs_other:
-                strongest_other = max(
-                    float(np.median([cosine(probe, ref) for ref in templates]))
-                    for templates in refs_other.values()
-                )
+            competitor = self.store.strongest_competitor(probe, guest_id)
+            if competitor is not None:
+                competitor_id, strongest_other = competitor
+                competitor_ids.append(competitor_id)
                 margins.append(own_score - strongest_other)
+        # Robust *research* diagnostic: median/2-of-3 avoids one outlier veto.
+        # NOT a calibrated posterior or secure authorization method.
+        median_score = float(np.median(scores))
+        passing = sum(s >= self.threshold for s in scores)
+        needed = (2 * len(scores) + 2) // 3   # 1/1, 2/2, 2/3
+        margin_ok = not margins or float(np.median(margins)) >= self.min_cohort_margin
+        strong_contradiction = min(scores) < self.threshold - self.review_band
+        consensus_ok = (passing >= needed and median_score >= self.threshold
+                        and margin_ok and not strong_contradiction)
+        strict_ok = all(v >= self.threshold for v in scores) and (
+            not margins or all(m >= self.min_cohort_margin for m in margins)
+        )
         if max(scores) < self.threshold - self.review_band:
             status, reason = "no_match", "all_scores_below_review_range"
-        elif all(v >= self.threshold for v in scores) and (
-                not margins or all(m >= self.min_cohort_margin for m in margins)):
-            status, reason = "match", "all_samples_above_experimental_threshold"
+        elif (strict_ok if self.decision_policy == "strict" else consensus_ok):
+            status, reason = "match", "experimental_policy_passed"
         else:
             status, reason = "review", "uncertain_score_or_close_to_another_guest"
         return {
@@ -220,8 +342,14 @@ class VoiceprintService:
             "status": status,
             "reason": reason,
             "scores": [round(s, 4) for s in scores],
+            "median_score": round(median_score, 4),
+            "passes_absolute_threshold": passing,
+            "sample_count": len(scores),
+            "decision_policy": self.decision_policy,
+            "consensus_diagnostic": ("pass" if consensus_ok else "review"),
             "cosine_threshold_experimental": self.threshold,
             "min_cohort_margin": round(min(margins), 4) if margins else None,
+            "closest_competing_guest_ids": sorted(set(competitor_ids)),  # STAFF endpoint only
             "calibrated_probability": None,
             "authorizes_room_access": False,
             "warning": "EXPERIMENTAL speaker similarity; vulnerable to replay/voice cloning."
@@ -238,7 +366,10 @@ def get_local_service() -> VoiceprintService:
         if _service_singleton is None:
             _service_singleton = VoiceprintService(
                 ECAPAEmbedder(),
-                VoiceprintStore(os.getenv("VOICEPRINT_DB", "./private_data/voiceprints.sqlite3")),
+                VoiceprintStore(str(_project_path(
+                    os.getenv("VOICEPRINT_DB", "private_data/voiceprints.sqlite3")
+                ))),
                 threshold=float(os.getenv("VOICEPRINT_THRESHOLD", "0.55")),
+                decision_policy=os.getenv("VOICEPRINT_DECISION_POLICY", "strict"),
             )
     return _service_singleton

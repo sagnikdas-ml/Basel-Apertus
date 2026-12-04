@@ -8,11 +8,12 @@ from typing import Annotated, Literal
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, RedirectResponse
 from pydantic import BaseModel, Field
 
 from .provider import ElevenLabsVoiceProvider, VoiceConfig
-from .voiceprint_api import router as voiceprint_router
+from .voiceprint_api import router as voiceprint_router, demo_router as guest_demo_router
+from .staff_session import router as staff_session_router
 
 load_dotenv()
 
@@ -45,6 +46,8 @@ def create_app() -> FastAPI:
                   description="ElevenLabs STT/TTS plus experimental local ECAPA-TDNN voice similarity; never room authorization.")
     origins = [v.strip() for v in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if v.strip()]
     app.include_router(voiceprint_router)
+    app.include_router(guest_demo_router)
+    app.include_router(staff_session_router)
     app.add_middleware(CORSMiddleware, allow_origins=origins,
                        allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["*", "Content-Type"])
 
@@ -52,9 +55,21 @@ def create_app() -> FastAPI:
     async def homepage() -> FileResponse:
         return FileResponse(WEB_ROOT / "index.html")
 
+    @app.get("/assets/audio_samples.js", include_in_schema=False)
+    async def browser_audio_helpers() -> FileResponse:
+        return FileResponse(WEB_ROOT / "audio_samples.js", media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
     @app.get("/voiceprint", include_in_schema=False)
-    async def voiceprint_demo() -> FileResponse:
-        return FileResponse(WEB_ROOT / "voiceprint.html")
+    async def voiceprint_demo() -> RedirectResponse:
+        return RedirectResponse("/guest")
+
+    @app.get("/guest", include_in_schema=False)
+    async def guest_demo() -> FileResponse:
+        return FileResponse(WEB_ROOT / "guest.html")
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin_demo() -> FileResponse:
+        return FileResponse(WEB_ROOT / "admin.html")
 
     @app.get("/health")
     async def health() -> dict[str, str | bool]:

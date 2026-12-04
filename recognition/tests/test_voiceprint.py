@@ -106,7 +106,69 @@ def test_api_no_service_token_configured(voice_service, monkeypatch):
 def test_demo_route_and_openapi():
     with TestClient(app) as client:
         page = client.get("/voiceprint")
-        assert page.status_code == 200 and "Speaker Verification" in page.text
+        assert page.status_code == 200 and "Guest Concierge" in page.text
         paths = client.get("/openapi.json").json()["paths"]
         assert "/api/voiceprint/enroll" in paths
         assert "/api/voiceprint/verify" in paths
+
+
+def test_guest_page_is_separate_and_has_no_admin_token():
+    with TestClient(app) as client:
+        guest = client.get("/guest")
+        staff = client.get("/admin")
+        assert guest.status_code == 200 and staff.status_code == 200
+        assert "VOICEPRINT_SERVICE_TOKEN" not in guest.text
+        assert 'id="enroll"' not in guest.text
+        assert 'id="token"' not in guest.text
+        assert "Guest Enrollment" in staff.text or "Staff Lab" in staff.text
+
+
+def test_local_guest_demo_guard_and_response(voice_service, monkeypatch):
+    monkeypatch.setenv("VOICEPRINT_LOCAL_GUEST_DEMO", "1")
+    app.dependency_overrides[get_service] = lambda: voice_service
+    try:
+        voice_service.enroll("alice", [b"alice_1", b"alice_2", b"alice_3"])
+        with TestClient(app, client=("127.0.0.1", 12345)) as client:
+            r = client.post("/api/local-demo/verify", data={"guest_id": "alice"},
+                        files={"files": ("t.wav", b"alice_verify", "audio/wav")})
+            assert r.status_code == 200, r.text
+            assert r.json()["status"] == "match"
+            assert r.json()["authorizes_room_access"] is False
+            assert "scores" not in r.json()
+        with TestClient(app) as client:
+            blocked = client.post("/api/local-demo/verify", data={"guest_id":"alice"},
+                                  files={"files":("t.wav",b"alice_verify","audio/wav")})
+            assert blocked.status_code == 403, blocked.text
+        monkeypatch.setenv("VOICEPRINT_LOCAL_GUEST_DEMO", "0")
+        with TestClient(app, client=("127.0.0.1", 12345)) as client:
+            disabled = client.post("/api/local-demo/verify", data={"guest_id":"alice"},
+                                  files={"files":("t.wav",b"alice_verify","audio/wav")})
+            assert disabled.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_consensus_is_experimental_and_never_authorizes(tmp_path):
+    # One moderately low similarity is review under strict mode, but may pass
+    # the experimental consensus diagnostic. This is not a security finding.
+    class ThreeScores:
+        def __init__(self):
+            self.ref = np.zeros(24, dtype=np.float32)
+            self.ref[0] = 1
+        def encode(self, audio):
+            if audio.startswith(b"enroll"):
+                return self.ref
+            vals = {b"good": .82, b"ok": .71, b"noisy": .49}
+            score = next(v for k,v in vals.items() if audio.startswith(k))
+            out = np.zeros(24, dtype=np.float32)
+            out[0] = score
+            out[1] = (1-score**2)**.5
+            return out
+    emb = ThreeScores()
+    strict = VoiceprintService(emb, VoiceprintStore(str(tmp_path/"strict.sqlite3")), threshold=.55)
+    strict.enroll('alice',[b'enroll_1',b'enroll_2',b'enroll_3'])
+    r=strict.verify('alice',[b'good_1',b'ok_1',b'noisy_1'])
+    assert r['status']=='review' and r['consensus_diagnostic']=='pass'
+    consensus = VoiceprintService(emb, strict.store, threshold=.55, decision_policy='consensus')
+    alt = consensus.verify('alice',[b'good_1',b'ok_1',b'noisy_1'])
+    assert alt['status']=='match' and alt['authorizes_room_access'] is False

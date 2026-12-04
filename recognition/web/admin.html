@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Staff Lab | Speaker Enrollment</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;background:#f4f6fa;color:#15243c}body{margin:0}main{max-width:820px;margin:28px auto;padding:0 16px}h1{font-size:1.75rem}section{background:#fff;border:1px solid #d5dce8;padding:20px;border-radius:12px;margin:18px 0}input,button{font:inherit;padding:9px;margin:5px 0;border-radius:7px;border:1px solid #b9c5d4}input[type=text],input[type=password],input[type=file]{width:100%;box-sizing:border-box}button{color:white;background:#1a52a0;border-color:#1a52a0;cursor:pointer;margin-right:8px}button.secondary{background:#e6ecf8;color:#234076;border-color:#e6ecf8}button:disabled{opacity:.5}pre{white-space:pre-wrap;word-break:break-word;background:#f0f3f9;border-radius:6px;padding:12px;min-height:28px}.warn{background:#fff3d9;border-left:5px solid #d89816;padding:12px}.info{background:#e8f0ff;border-left:5px solid #4976b4;padding:12px}.mono{font-family:monospace}label{display:block;font-weight:600;margin-top:10px}small{display:block;color:#59677c}a{color:#1453aa}
+.audio-list{list-style:none;padding:0;margin:9px 0 15px}.audio-clip{border:1px solid #dbe4f2;border-radius:10px;padding:10px;margin:8px 0;background:#f8faff}.audio-clip-header{display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere}.audio-clip-header span{font-size:.88rem}.audio-clip audio{width:100%;display:block;margin-top:8px}.audio-clip .remove-clip{padding:6px 10px;white-space:nowrap;font-size:.87rem}
+</style></head><body><main>
+<nav><a href="/guest">Guest view</a> · <a href="/">Voice tools</a> · <strong>Staff enrollment</strong></nav>
+<h1>Staff Lab — Enrollment & Diagnostics</h1>
+<p class="warn"><strong>Not access authorization.</strong> This local ECAPA experiment compares voice similarity and cannot detect all recordings or AI voice clones. Do not use for real hotel access. Enroll only consenting test speakers.</p>
+<section>
+<h2>Staff-only local controls</h2>
+<p id="session-status" class="info" role="status">Checking local staff session…</p>
+<div id="staff-login">
+<label for="token">One-time staff login token (stored in recognition/.env)</label>
+<input id="token" type="password" autocomplete="off" placeholder="Enter token once for a 12-hour browser session">
+<button id="staff-login-button" type="button">Sign in to staff tools</button>
+<small>Token stays server-side. This localhost-only demo uses an HttpOnly cookie, never browser localStorage. You need to sign in once per 12 hours, not on each server restart.</small>
+</div>
+<button id="staff-logout-button" type="button" class="secondary" hidden>Sign out of staff session</button>
+<label for="guest">Demo guest ID</label>
+<input id="guest" type="text" value="guest_a" placeholder="guest_a" autocomplete="off" maxlength="64">
+<p class="info">Enrollment stores <strong>three voice embeddings</strong> under this exact guest ID in local SQLite (default expiration: 48 hours). Later verification uses the ID to retrieve those three embeddings. It also checks competing enrolled IDs internally. <strong>No raw enrollment audio is stored on the server.</strong></p>
+</section>
+<section>
+<h2>Registered guests and database</h2>
+<p>All guests are held in <strong>one private SQLite file</strong>, not one file per person. Refresh the list to see which guest IDs have active embeddings. The server caches a NumPy matrix for fast cross-guest comparisons.</p>
+<button id="refresh-profiles" type="button">Show enrolled guests &amp; storage location</button>
+<pre id="profiles-result">Sign in to staff tools, then click Show.</pre>
+</section>
+<section>
+<h2>1. Enroll a guest — exactly 3 different recordings</h2>
+<p>Record three different 4–7-second sentences from the same consenting speaker, or select existing audio files. Each selected sample has its own browser-only audio player.</p>
+<label for="enrollfiles">Add enrollment audio files</label>
+<input id="enrollfiles" type="file" accept="audio/*" multiple>
+<button id="record-enroll" type="button">Record enrollment sample</button><button id="stop-enroll" disabled type="button" class="secondary">Stop recording</button><button id="reset-enroll" type="button" class="secondary">Clear clips</button>
+<small id="enroll-count" role="status">0 of 3 audio samples selected</small>
+<ol class="audio-list" id="enroll-playback" aria-label="Enrollment recording playback"></ol>
+<button id="enroll" type="button" disabled>Enroll this guest</button><pre id="enroll-result">Ready.</pre>
+</section>
+<section>
+<h2>2. Test returning guest — 1 to 3 recordings</h2>
+<p>Record a new sample from the enrolled speaker, then test an impostor using the <strong>same claimed guest ID</strong>. Scores are experimental cosine similarities, not probabilities.</p>
+<label for="verifyfile">Add verification audio files</label>
+<input id="verifyfile" type="file" accept="audio/*" multiple>
+<button id="record-verify" type="button">Record verification sample</button><button id="stop-verify" disabled type="button" class="secondary">Stop recording</button><button id="reset-verify" type="button" class="secondary">Clear clips</button>
+<small id="verify-count" role="status">0 of 3 audio samples selected</small>
+<ol class="audio-list" id="verify-playback" aria-label="Verification recording playback"></ol>
+<button id="verify" type="button" disabled>Compare speaker</button><pre id="verify-result">Ready.</pre>
+<p><strong>Interpretation:</strong> <code>match</code> means similarity met the experimental policy; <code>no_match</code> suggests low similarity; <code>review</code> indicates ambiguity. <strong>None authorize room access.</strong></p>
+</section>
+<section>
+<h2>3. Delete enrollment</h2>
+<button id="delete" type="button">Delete this guest's enrolled voiceprint</button><pre id="delete-result">Ready.</pre>
+<p><small>Audio and playback links live only in this browser tab's memory. Remove clips or close the tab to discard them. Audio is submitted to the local voiceprint service only when you explicitly click Enroll or Compare. The server stores biometric embeddings only (not audio recordings), and an enrolled profile expires by default after 48 hours.</small></p>
+</section>
+<script src="/assets/audio_samples.js"></script><script>
+const $=id=>document.getElementById(id);
+function print(id,obj){$(id).textContent=typeof obj==='string'?obj:JSON.stringify(obj,null,2);}
+let staffAuthenticated=false;
+async function checkStaffSession(){
+ try{
+  const response=await fetch('/api/staff/session',{credentials:'same-origin',cache:'no-store'});
+  if(!response.ok){staffAuthenticated=false;
+    $('session-status').textContent='Local staff session disabled. To enable persistent sign-in, add VOICEPRINT_LOCAL_STAFF_SESSION=1 to recognition/.env and restart. Legacy direct-token mode remains available.';
+    $('staff-login').hidden=false;$('staff-logout-button').hidden=true;return;
+  }
+  const data=await response.json();staffAuthenticated=!!data.authenticated;
+  $('staff-login').hidden=staffAuthenticated;
+  $('staff-logout-button').hidden=!staffAuthenticated;
+  $('session-status').textContent=staffAuthenticated?'Staff session active. It survives server restarts until its 12-hour expiry.':'Not signed in. Enter your staff token once to create a persistent browser session.';
+ }catch(e){$('session-status').textContent='Staff session unavailable: '+e.message;}
+}
+$('staff-login-button').onclick=async()=>{
+ const token=$('token').value.trim();if(!token){$('session-status').textContent='Enter the token from recognition/.env once.';return;}
+ try{
+  const resp=await fetch('/api/staff/session',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+  const data=await resp.json();if(!resp.ok)throw Error(data.detail || 'Login failed');
+  $('token').value='';await checkStaffSession();
+ }catch(e){$('session-status').textContent='Login error: '+e.message;}
+};
+$('staff-logout-button').onclick=async()=>{
+ try{await fetch('/api/staff/session',{method:'DELETE',credentials:'same-origin'});}
+ finally{await checkStaffSession();}
+};
+checkStaffSession();
+const galleries={};
+for(const kind of ['enroll','verify']){
+ galleries[kind]=new AudioClipCollection({listId:kind+'-playback',countId:kind+'-count',maximum:3,
+  onChange:g=>{
+   $('record-'+kind).disabled=g.isRecording || g.files.length>=3;
+   $('stop-'+kind).disabled=!g.isRecording;
+   $('reset-'+kind).disabled=g.isRecording || !g.files.length;
+   $(kind).disabled=g.isRecording || (kind==='enroll'?g.files.length!==3:!g.files.length);
+   if(!g.isRecording && g.files.length) print(kind+'-result',`${g.files.length} clip(s) ready. Listen before submitting.`);
+  }, onError:message=>print(kind+'-result',message)});
+ $('record-'+kind).onclick=async()=>{
+  try{await galleries[kind].startRecording();print(kind+'-result','Recording… speak for 4–7 seconds, then stop.');}
+  catch(error){print(kind+'-result','Microphone error: '+error.message);}
+ };
+ $('stop-'+kind).onclick=()=>galleries[kind].stopRecording();
+ $('reset-'+kind).onclick=()=>{galleries[kind].clear();$(kind==='enroll'?'enrollfiles':'verifyfile').value='';print(kind+'-result','Ready.');};
+ $(kind==='enroll'?'enrollfiles':'verifyfile').onchange=event=>{galleries[kind].addFiles(event.target.files);event.target.value='';};
+}
+async function issue(path,method,body){
+ const headers={};
+ if(!staffAuthenticated){
+  const token=$('token').value.trim();if(!token)throw Error('Sign in to staff tools (or enter the legacy token).');
+  headers['X-Voice-Service-Token']=token;
+ }
+ const response=await fetch(path,{method,headers,body,credentials:'same-origin'});
+ let data;try{data=await response.json();}catch{data={error:'Non-JSON server response '+response.status};}
+ if(!response.ok){if(response.status===401 && staffAuthenticated){await checkStaffSession();}throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data));}
+ return data;
+}
+function claimedId(){const id=$('guest').value.trim();if(!/^[a-zA-Z0-9_-]{1,64}$/.test(id))throw Error('Use a valid guest ID (letters, digits, dash, underscore).');return id;}
+$('refresh-profiles').onclick=async()=>{
+ try{
+  const [info, enrolled]=await Promise.all([
+   issue('/api/voiceprint/info','GET'), issue('/api/voiceprint/guests','GET')
+  ]);
+  print('profiles-result',{...info, guests: enrolled.guests});
+ }catch(e){print('profiles-result','Error: '+e.message);}
+};
+$('enroll').onclick=async()=>{
+ const files=galleries.enroll.files;if(files.length!==3){print('enroll-result','Select exactly 3 clips.');return;}
+ const form=new FormData();try{form.append('guest_id',claimedId());}catch(e){print('enroll-result',e.message);return;}
+ files.forEach(file=>form.append('files',file,file.name));
+ print('enroll-result','Processing locally; first use may download ECAPA model weights…');$('enroll').disabled=true;
+ try{print('enroll-result',await issue('/api/voiceprint/enroll','POST',form));$('refresh-profiles').click();}
+ catch(e){print('enroll-result','Error: '+e.message);}
+ finally{$('enroll').disabled=galleries.enroll.files.length!==3;}
+};
+$('verify').onclick=async()=>{
+ const files=galleries.verify.files;if(files.length<1||files.length>3){print('verify-result','Select 1–3 clips.');return;}
+ const form=new FormData();try{form.append('guest_id',claimedId());}catch(e){print('verify-result',e.message);return;}
+ files.forEach(file=>form.append('files',file,file.name));
+ print('verify-result','Comparing new clips with the stored guest profile (three enrollment embeddings), and checking competitors…');$('verify').disabled=true;
+ try{print('verify-result',await issue('/api/voiceprint/verify','POST',form));}
+ catch(e){print('verify-result','Error: '+e.message);}
+ finally{$('verify').disabled=!galleries.verify.files.length;}
+};
+$('delete').onclick=async()=>{
+ try{const id=claimedId();print('delete-result',await issue('/api/voiceprint/enroll/'+encodeURIComponent(id),'DELETE'));$('refresh-profiles').click();}
+ catch(e){print('delete-result','Error: '+e.message);}
+};
+</script></main></body></html>

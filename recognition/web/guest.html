@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guest Concierge | Voice Check</title><style>
+:root{font:16px/1.55 system-ui,-apple-system,sans-serif;color:#20304a;background:#f2f5fb}*{box-sizing:border-box}body{margin:0}
+main{max-width:720px;margin:30px auto;padding:0 20px}header{display:flex;justify-content:space-between;align-items:center}
+a{color:#3858c5}.card{background:#fff;border:1px solid #dee5f2;border-radius:20px;padding:28px;margin:20px 0;box-shadow:0 12px 40px #1e2e5810}
+h1{font-size:1.85rem;margin:8px 0 6px}h2{font-size:1.2rem}p{margin:8px 0 17px;color:#4c5970}
+.avatar{margin:0 auto;background:#e8efff;color:#3159bc;border:4px solid #d1dfff;height:98px;width:98px;border-radius:28px;text-align:center;font-size:48px;line-height:89px}
+.center{text-align:center}label{display:block;font-weight:650;margin:18px 0 8px}input{padding:13px;border:1px solid #bfcbe2;border-radius:11px;width:100%;font:inherit}
+button{display:inline-block;background:#295ad7;color:white;padding:12px 18px;border:0;border-radius:11px;font:inherit;font-weight:600;cursor:pointer;margin:6px 5px 3px 0}button.secondary{background:#e6ecf8;color:#234076}button:disabled{opacity:.55;cursor:default}
+#result{white-space:pre-wrap;background:#f0f4fa;padding:18px;border-radius:12px;color:#253752;min-height:52px}small{color:#677591}
+.notice{padding:13px;border-left:4px solid #c99a43;background:#fff6e4;border-radius:6px;color:#53431d}.info{background:#eef5ff;border-left:4px solid #4e82d6;padding:12px;border-radius:6px;color:#29456e}.success{background:#e8f7ee!important}.danger{background:#feecee!important}
+.audio-list{list-style:none;padding:0;margin:8px 0 18px}.audio-clip{border:1px solid #dbe4f2;border-radius:12px;padding:11px;margin:8px 0;background:#f8faff}.audio-clip-header{display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere}.audio-clip-header span{font-size:.88rem}.audio-clip audio{width:100%;display:block;margin-top:8px}.audio-clip .remove-clip{padding:6px 10px;white-space:nowrap;font-size:.88rem}
+</style></head><body><main>
+<header><strong>Helbling · Guest Concierge</strong><small>Local research prototype</small></header>
+<section class="card">
+<div class="avatar" aria-hidden="true">◉</div><div class="center"><h1>Welcome back.</h1><p>Need help with your room key? Let's compare your voice with a previously enrolled demonstration profile.</p></div>
+<p class="notice"><strong>Voice-similarity experiment only.</strong> This does not verify legal identity or authorize room access. Actual access requires booking checks and an independent credential.</p>
+<label for="booking">Guest reference (demo ID)</label>
+<input id="booking" value="guest_a" autocomplete="off" maxlength="64" placeholder="e.g. guest_a">
+<p class="info" id="comparison-explainer">Your recording is compared with the <strong>three stored enrollment voice embeddings for the demo guest ID above</strong> (created on the staff page). Other enrolled profiles are checked internally for ambiguous similarity. <strong>Raw enrollment audio is not stored.</strong></p>
+<h2>Your voice samples</h2><p>Record 1–3 different clips (approximately 4–7 seconds each), or upload existing audio. Listen to every clip before checking.</p>
+<button id="record" type="button">🎙 Start recording</button><button id="stop" type="button" class="secondary" disabled>Stop recording</button><button id="clear" type="button" class="secondary">Clear recordings</button>
+<p id="samplecount" role="status">0 of 3 audio samples selected</p>
+<ol id="guest-audio-list" class="audio-list" aria-label="Captured voice recordings"></ol>
+<label for="upload">Alternatively, add audio files (up to three total)</label><input id="upload" type="file" accept="audio/*" multiple>
+<p><small>Clips and playback links stay only in this browser tab's memory until removed, refreshed, or closed. Clicking <strong>Check voice</strong> sends the selected audio to this local server for embedding extraction; the server does not retain raw audio.</small></p>
+<button id="check" type="button" disabled>Check voice</button>
+<h2>Result</h2><div id="result" role="status" aria-live="polite">Record or upload a sample to start.</div>
+</section><p class="center"><small>Local-only demonstration · No authentication or room-key action · Enrollment is performed separately by staff at <a href="/admin">/admin</a> (local demo only).</small></p>
+</main><script src="/assets/audio_samples.js"></script><script>
+const $=id=>document.getElementById(id);
+function setResult(message,kind=''){const el=$('result');el.textContent=message;el.className=kind;}
+const clips = new AudioClipCollection({listId:'guest-audio-list',countId:'samplecount',maximum:3,
+  onChange:gallery=>{
+    $('record').disabled = gallery.isRecording || gallery.files.length>=3;
+    $('stop').disabled = !gallery.isRecording;
+    $('clear').disabled = gallery.isRecording || !gallery.files.length;
+    $('check').disabled = gallery.isRecording || !gallery.files.length;
+    if (!gallery.isRecording && gallery.files.length) setResult(`${gallery.files.length} clip(s) ready. Play each recording to confirm it was captured correctly.`);
+  }, onError:message=>setResult(message,'danger')});
+$('record').onclick=async()=>{try{await clips.startRecording();setResult('Recording… speak for 4–7 seconds, then press Stop.');}catch(err){setResult('Microphone error: '+err.message,'danger');}};
+$('stop').onclick=()=>clips.stopRecording();
+$('clear').onclick=()=>{clips.clear();$('upload').value='';setResult('Record or upload a sample to start.');};
+$('upload').onchange=()=>{clips.addFiles($('upload').files);$('upload').value='';};
+$('booking').addEventListener('input',()=>setResult('The demo ID changed. Recorded audio has not changed; check the guest reference before submitting.'));
+$('check').onclick=async()=>{
+ const id=$('booking').value.trim();if(!/^[a-zA-Z0-9_-]{1,64}$/.test(id)){setResult('Enter a valid guest reference.');return;}
+ const files=clips.files;if(!files.length){setResult('Record or upload at least one voice sample.');return;}
+ const form=new FormData();form.append('guest_id',id);files.forEach(file=>form.append('files',file,file.name));
+ $('check').disabled=true;setResult(`Comparing ${files.length} recording(s) with the stored enrollment profile for ${id}…`);
+ try{const r=await fetch('/api/local-demo/verify',{method:'POST',body:form});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Request failed');
+ const labels={match:'Voice is similar to the claimed enrollment profile. This is NOT access authorization.',no_match:'Voice did not match the claimed enrollment profile.',review:'The voice evidence is uncertain or the demo profile is unavailable. Please ask hotel staff.'};
+ setResult(labels[data.status]||'Unknown result.',data.status==='match'?'success':data.status==='no_match'?'danger':'');
+ }catch(err){setResult('Could not compare voice: '+err.message,'danger');}
+ finally{$('check').disabled=clips.isRecording || !clips.files.length;}
+};
+</script></body></html>
