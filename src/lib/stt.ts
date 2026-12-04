@@ -1,3 +1,4 @@
+import { captureMicrophone, pcm16 } from './microphone';
 import { inactivityDeadline } from './inactivity';
 import { AUTO_STT_LANGUAGES, isAllowedLanguage, recognitionLanguage, transcriptAllowed } from '../shared/languages';
 export type LiveMicrophone = { stop: () => void; cancel: () => void };
@@ -12,18 +13,19 @@ export async function openLiveMicrophone({ signal, onPartial, onFinal, onReady, 
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Could not connect to live transcription.');
   if (signal.aborted) return { stop() {}, cancel() {} };
-  const { Scribe, RealtimeEvents, CommitStrategy } = await sdk;
+  const { Scribe, RealtimeEvents, CommitStrategy, AudioFormat } = await sdk;
   if (signal.aborted) return { stop() {}, cancel() {} };
   const connection = Scribe.connect({
     token: data.token, modelId: data.model, commitStrategy: CommitStrategy.VAD,
     vadSilenceThresholdSecs: 2, vadThreshold: 0.4,
-    microphone: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audioFormat: AudioFormat.PCM_16000, sampleRate: 16000,
     languageCode: recognitionLanguage(language),
     secondaryLanguages: language === 'auto' ? AUTO_STT_LANGUAGES.slice(1) : [],
   });
+  let closeMicrophone: (() => void) | undefined;
   let closed = false, partial = '', timer: ReturnType<typeof setTimeout>;
   const idle = inactivityDeadline(() => { cleanup(); if (!signal.aborted) onFinal(''); });
-  const cleanup = () => { if (closed) return; closed = true; idle.dispose(); clearTimeout(timer); signal.removeEventListener('abort', cleanup); connection.close(); document.documentElement.style.setProperty('--energy', '0'); };
+  const cleanup = () => { if (closed) return; closed = true; idle.dispose(); clearTimeout(timer); signal.removeEventListener('abort', cleanup); closeMicrophone?.(); connection.close(); document.documentElement.style.setProperty('--energy', '0'); };
   const error = (message: string) => { if (closed) return; cleanup(); if (!signal.aborted) onError(new Error(message)); };
   const finish = (text: string) => {
     if (closed || signal.aborted || !text.trim()) return;
@@ -32,7 +34,20 @@ export async function openLiveMicrophone({ signal, onPartial, onFinal, onReady, 
   };
   timer = setTimeout(() => error('Live transcription did not connect. Tap the microphone to reconnect.'), 10000);
   signal.addEventListener('abort', cleanup, { once: true });
-  connection.on(RealtimeEvents.SESSION_STARTED, () => { if (!closed) { clearTimeout(timer); idle.activity(); onReady(); } });
+  connection.on(RealtimeEvents.SESSION_STARTED, () => {
+    if (closed) return;
+    void captureMicrophone(signal, (audio, rate) => {
+      if (closed) return;
+      const samples = pcm16(audio, rate);
+      const bytes = new Uint8Array(samples.buffer); let binary = '';
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      connection.send({ audioBase64: btoa(binary), sampleRate: 16000 });
+    }).then(close => {
+      closeMicrophone = close;
+      if (closed) { close(); return; }
+      clearTimeout(timer); idle.activity(); onReady();
+    }).catch(err => error(err instanceof Error ? err.message : 'Microphone capture failed.'));
+  });
   connection.on(RealtimeEvents.PARTIAL_TRANSCRIPT, data => {
     if (closed) return;
     partial = transcriptAllowed(data.text) ? data.text : '';

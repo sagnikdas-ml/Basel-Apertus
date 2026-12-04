@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Helbling Speaker Verification Lab</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;background:#f4f6fa;color:#15243c}body{margin:0}main{max-width:820px;margin:28px auto;padding:0 16px}h1{font-size:1.75rem}section{background:#fff;border:1px solid #d5dce8;padding:20px;border-radius:12px;margin:18px 0}input,button{font:inherit;padding:9px;margin:5px 0;border-radius:7px;border:1px solid #b9c5d4}input[type=text],input[type=password],input[type=file]{width:100%;box-sizing:border-box}button{color:white;background:#1a52a0;border-color:#1a52a0;cursor:pointer;margin-right:8px}button:disabled{opacity:.5}pre{white-space:pre-wrap;word-break:break-word;background:#f0f3f9;border-radius:6px;padding:12px;min-height:28px}.warn{background:#fff3d9;border-left:5px solid #d89816;padding:12px}.mono{font-family:monospace}label{display:block;font-weight:600;margin-top:10px}small{display:block;color:#59677c}a{color:#1453aa}
+</style></head><body><main>
+<a href="/">← ElevenLabs STT/TTS lab</a>
+<h1>Speaker Verification — Research Demo</h1>
+<p class="warn"><strong>Not access authorization.</strong> This local open-weight ECAPA experiment compares voice similarity. It cannot reliably detect recordings or AI voice clones. Do not use for real guest access. Only record consenting test speakers; embeddings are sensitive personal data.</p>
+<section>
+<h2>Common settings</h2>
+<label for="token">Private internal service token (.env: VOICEPRINT_SERVICE_TOKEN)</label>
+<input id="token" type="password" autocomplete="off" placeholder="Paste your local test service token here">
+<small>Localhost testing only; never embed this token in a deployed frontend, and never store it in localStorage.</small>
+<label for="guest">Claimed guest ID</label>
+<input id="guest" type="text" value="guest_a" placeholder="guest_a">
+</section>
+<section>
+<h2>1. Enroll a guest: 3 distinct samples</h2>
+<p>Record <strong>three different 4–7-second sentences</strong> spoken by the same person, or select 3 existing audio files.</p>
+<label for="enrollfiles">Enrollment files (exactly 3)</label>
+<input id="enrollfiles" type="file" accept="audio/*" multiple>
+<button id="record-enroll" type="button">Record sample</button><button id="stop-enroll" disabled type="button">Stop sample</button>
+<small id="enroll-count">0 recorded samples</small>
+<button id="enroll" type="button">Enroll this guest</button><pre id="enroll-result">Ready.</pre>
+</section>
+<section>
+<h2>2. Verify a returning guest</h2>
+<p>Have the enrolled person speak again, then try someone else's voice with the <strong>same claimed guest ID</strong>.</p>
+<label for="verifyfile">Verification files (1–3)</label>
+<input id="verifyfile" type="file" accept="audio/*" multiple>
+<button id="record-verify" type="button">Record verification sample</button><button id="stop-verify" disabled type="button">Stop sample</button>
+<small id="verify-count">0 recorded samples</small>
+<button id="verify" type="button">Compare speaker</button><pre id="verify-result">Ready.</pre>
+<p><strong>Interpretation:</strong> <code>match</code> = passed an uncalibrated cosine threshold; <code>no_match</code> = poor similarity; <code>review</code> = insufficient or ambiguous evidence. <strong>No output grants access.</strong></p>
+</section>
+<section>
+<h2>3. Privacy</h2>
+<button id="delete" type="button">Delete this guest's enrolled voiceprint</button><pre id="delete-result">Ready.</pre>
+<p><small>Nothing from these speaker-verification endpoints is sent to ElevenLabs. The first model load downloads the open-weight ECAPA checkpoint. Realtime speech input is processed locally using FFmpeg and SpeechBrain. No raw audio is saved by this application.</small></p>
+</section>
+<script>
+const $=id=>document.getElementById(id);
+let samples={enroll:[], verify:[]};
+async function issue(path,method,body){
+  const headers={'X-Voice-Service-Token':$('token').value};
+  const response=await fetch(path,{method,headers,body});
+  let data;try{data=await response.json();}catch{data={error:'Non-JSON server response '+response.status};}
+  if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data));
+  return data;
+}
+function print(id,obj){$(id).textContent=typeof obj==='string'?obj:JSON.stringify(obj,null,2);}
+function filesFor(kind){const selected=Array.from($(kind==='enroll'?'enrollfiles':'verifyfile').files);return [...selected,...samples[kind]];}
+function updateCount(kind){$(kind+'-count').textContent=samples[kind].length+' microphone sample(s) recorded; '+filesFor(kind).length+' total selected.';}
+async function record(kind){
+  const start=$('record-'+kind),stop=$('stop-'+kind);let stream,recorder;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const types=['audio/webm;codecs=opus','audio/webm','audio/mp4'];
+    const mime=types.find(t=>MediaRecorder.isTypeSupported(t));
+    recorder=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);
+    const chunks=[];
+    recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+    recorder.onstop=()=>{
+      const type=recorder.mimeType||'audio/webm';const ext=type.includes('mp4')?'m4a':type.includes('ogg')?'ogg':'webm';
+      samples[kind].push(new File(chunks,'sample_'+(samples[kind].length+1)+'.'+ext,{type}));
+      stream.getTracks().forEach(t=>t.stop()); start.disabled=false;stop.disabled=true;updateCount(kind);
+    };
+    recorder.start();start.disabled=true;stop.disabled=false;
+    stop.onclick=()=>{if(recorder.state==='recording')recorder.stop();};
+  }catch(e){if(stream)stream.getTracks().forEach(t=>t.stop());print(kind+'-result','Recording error: '+e.message);start.disabled=false;stop.disabled=true;}
+}
+$('record-enroll').onclick=()=>record('enroll');$('record-verify').onclick=()=>record('verify');
+$('enrollfiles').onchange=()=>updateCount('enroll');$('verifyfile').onchange=()=>updateCount('verify');
+$('enroll').onclick=async()=>{
+  const files=filesFor('enroll');if(files.length!==3){print('enroll-result','Choose/record exactly 3 samples.');return;}
+  const form=new FormData();form.append('guest_id',$('guest').value);files.forEach(f=>form.append('files',f,f.name));
+  print('enroll-result','Processing locally; first use downloads ECAPA model weights…');
+  try{print('enroll-result',await issue('/api/voiceprint/enroll','POST',form));}catch(e){print('enroll-result','Error: '+e.message);}
+};
+$('verify').onclick=async()=>{
+  const files=filesFor('verify');if(files.length<1||files.length>3){print('verify-result','Choose/record 1–3 samples.');return;}
+  const form=new FormData();form.append('guest_id',$('guest').value);files.forEach(f=>form.append('files',f,f.name));
+  print('verify-result','Comparing speaker embeddings locally…');
+  try{print('verify-result',await issue('/api/voiceprint/verify','POST',form));}catch(e){print('verify-result','Error: '+e.message);}
+};
+$('delete').onclick=async()=>{
+  try{print('delete-result',await issue('/api/voiceprint/enroll/'+encodeURIComponent($('guest').value),'DELETE'));}catch(e){print('delete-result','Error: '+e.message);}
+};
+</script></main></body></html>

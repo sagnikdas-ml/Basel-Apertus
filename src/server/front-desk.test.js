@@ -77,3 +77,12 @@ test('staged passport and card tickets are single-use and only the final match a
   assert.equal(desk.card({ checkpointToken: passport.checkpointToken, cardLast4: correct.cardLast4 }).status, 403);
   assert.equal(desk.complete({ action: 'lockout', verificationToken: card.body.verificationToken }).body.completed, true);
 });
+
+test('Basel stay dates use Zurich time while exact audit times stay UTC', () => {
+  const now = () => Date.UTC(2026, 11, 4, 23, 30);
+  const desk = createFrontDesk(undefined, now);
+  const pending = desk.prepareCheckIn({ firstName: 'Emily', lastName: 'Hart', passportNumber: 'QA1234567', cardLast4: '0042' });
+  desk.finishCheckIn(pending.token);
+  const row = desk.claim(pending.roomNumber, 'lockout');
+  assert.equal(row.check_in, '2026-12-05'); assert.equal(row.checkedInAt, '2026-12-04T23:30:00.000Z');
+});

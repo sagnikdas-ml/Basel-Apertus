@@ -29,7 +29,7 @@ npm run dev
 
 Keep `.env` private. Never overwrite an existing configured environment with the
 example file. The server loads it through `dotenv/config`. API keys never use a
-`VITE_` prefix or reach browser code. Restart the API after environment/CSV edits.
+`VITE_` prefix or reach browser code. Restart the API after environment edits. The CSV seeds the registry on first run; subsequent stays and walk-ins persist in the private state file.
 
 ```sh
 npm test       # Automated proxy, audio, verification and persistence checks
@@ -37,9 +37,40 @@ npm run build  # TypeScript + production build
 npm start      # Serve production build and API at http://127.0.0.1:3001
 ```
 
-The preview server was stopped for handoff. At the user's request, the restored
-STT version was not launched or retested before commit; the earlier STT flow had
-been live-tested during development. No new post-restoration test claim is made.
+## Local voice recognition (integrated auth + recognition)
+
+The existing UI is retained on branch `integration/reception-voice`. `recognition`
+provides the local ECAPA engine, three-template enrollment, SQLite retention,
+quality checks, per-probe median scoring and competitor margins. `auth` contributes
+the fail-closed decision policy; its original CLI remains in `auth/helbling_auth.py`
+for research. The app runs **one** recognition engine. No human MP3 assets were copied.
+The complete behavioral contract and fictional examples are in [USER_STORY.MD](USER_STORY.MD).
+
+On this Mac, Python 3.12, the isolated dependencies, public ECAPA weights and the
+private service token are already installed/configured. Start two terminals:
+
+```sh
+npm run voice  # Private speaker-only service on 127.0.0.1:8001
+```
+
+```sh
+npm run dev    # UI on http://localhost:5173 and API on 127.0.0.1:3001
+```
+
+For a fresh machine, install `uv` (or Python 3.12) and Node 24+, then run once:
+
+```sh
+npm ci
+bash recognition/setup_local.sh
+```
+
+The setup script uses CPU Torch on Linux and normal macOS wheels on Apple Silicon,
+installs a bundled local FFmpeg fallback, preserves existing `.env` credentials,
+generates a private service token and downloads/loads public model weights.
+It requires internet during setup. It does not record audio or make paid API calls.
+The integrated runtime exposes only private voiceprint routes; standalone recognition
+STT/TTS demos remain separate research tools and are not used by the app.
+Without a running/configured voice service, existing detail verification still works.
 
 ## Conversation
 
@@ -78,19 +109,33 @@ Grounding: [Basel Tourism](https://www.basel.com/en/places-of-interest).
 
 ## Verification and demo keycards
 
-Say **“I forgot my keycard at home.”** The flow is strictly staged:
+**Check-in:** say “Hi, I’m Emily and I want to check in.” Auri retains volunteered
+fields and asks only for missing first name, surname, demo passport and card last four.
+Existing reservations must match their private credentials; walk-ins get an available
+demo room. Only completed registration activates the stay and records the current
+time. Enrollment is optional: consent, then three distinct six-second local recordings.
+Refusal or a service outage does not block an otherwise valid check-in.
 
-1. Room number and last name must match one eligible guest. A mismatch immediately
-   denies a keycard and stops verification.
-2. Only then is the passport requested. An incorrect passport stops immediately.
-3. Only then are the last four card digits requested. A final match authenticates
-   a demo keycard and offers a downloadable receipt; otherwise no card is authorized.
+**Check-out or lost keycard:** a room claim/remembered room chooses the enrolled guest.
+A very strong local voice result **skips surname, passport and card checks**. Each probe's
+median cosine score must be at least 0.80, with a competitor margin of at least 0.10
+when other templates exist. The private service computes this on unrounded scores.
+These configurable experimental thresholds are not calibrated probabilities or liveness.
+An ordinary/uncertain match, expired/missing enrollment, poor audio or unavailable
+service falls back to the following stages; clear `no_match` denies the current attempt.
 
-Speak letters/digits separately if helpful. “Cancel” stops verification. Optional
-reception forms follow the same stages. Apertus asks the approved next question;
-the proxy alone compares records and authorizes actions. Model confidence and a
-guest claiming to be verified cannot authorize a card. Stage tickets/action proofs
-expire after two minutes and are single-use.
+1. Room number and surname match an eligible guest; otherwise stop.
+2. Passport matches; otherwise stop before requesting card digits.
+3. Card last four matches; otherwise stop. Only then authorize the demo action.
+
+Speak letters/digits separately if helpful. “Cancel” or Stop ends the pending attempt.
+Optional typed reception forms use the same workflow and cannot bypass voice decisions.
+The Node backend authorizes; Apertus receives no records and cannot invent a match.
+Approved questions are spoken directly without another model round trip. Browser scores,
+claimed verification, stale captures and replayed proofs cannot grant authorization.
+Action proofs expire after two minutes and are single-use; pending sessions expire after
+ten minutes. A private local recorder owns the microphone during biometric samples:
+those samples never enter Scribe or Apertus, and cloud STT is closed throughout capture.
 
 `src/server/data/demo-guests.csv` contains 60 fictional guests, rooms, random
 passport-like identifiers (two letters and seven digits), card suffixes with
@@ -116,9 +161,13 @@ guests cannot receive replacements. Memory is separate from permission to issue 
 - `.local/auri/events.jsonl`: UTC timestamps, durations, redacted conversation events,
   verification outcomes, check-in/out, keycard issue times and repeat requests.
 - `.local/auri/hotel-state.json`: persistent demo status, observed check-in/out times,
-  last keycard issue time and issue count by synthetic guest ID.
+  full private guest registry (including new walk-ins), status, observed timestamps, last issuance and count; the CSV is only a seed.
 
-Both files are private on disk, Git-ignored and blocked from Vite. No API keys,
+- `.local/auri/voiceprints.sqlite3`: local sensitive speaker embeddings, never raw
+  recordings, with 48-hour expiry. The service purges expired templates every minute
+  and deletes checkout templates, including retrying deletion after an outage.
+
+All these files are private on disk, Git-ignored and blocked from Vite. No API keys,
 raw audio, passport numbers or card suffixes are logged. Private-session user turns
 are omitted. CSV dates are distinguished from newly observed timestamps. Operational
 history survives restart; active conversation/authentication tokens remain in memory,
@@ -139,6 +188,10 @@ expire after 24 hours and are lost on reload/restart/Start fresh.
 | `HOTEL_CONTEXT` | Optional verified hotel facts |
 | `AURI_DATA_DIR` | Local audit/state folder, default `.local/auri` |
 | `APP_ORIGIN` | Optional exact HTTPS reverse-proxy origin |
+| `VOICEPRINT_SERVICE_URL` | Private loopback service, `http://127.0.0.1:8001` |
+| `VOICEPRINT_SERVICE_TOKEN` | Private shared service token, generated by setup |
+| `VOICEPRINT_STRONG_THRESHOLD` | Experimental per-probe strong score, default `0.80` |
+| `VOICEPRINT_STRONG_MARGIN` | Experimental competitor margin, default `0.10` |
 | `PORT` | API port, default 3001; change Vite proxy if changed |
 
 On a fresh ElevenLabs account, `npx -y @elevenlabs/cli@latest onboard init` can
@@ -147,18 +200,27 @@ permanent credentials stay on the local API proxy.
 
 ## Deployment and visuals
 
-The proxy binds to loopback and uses small local files, with no database or guest
-account system. A separate Android tablet needs an HTTPS reverse proxy because
+The proxy binds to loopback and uses small local files, with no guest account system; only the optional voice sidecar uses SQLite. A separate Android tablet needs an HTTPS reverse proxy because
 microphone APIs require HTTPS except on localhost. Set `APP_ORIGIN` to the exact
 HTTPS address. Do not publicly expose a credit-using unauthenticated prototype.
-Upstream requests time out after 20 seconds; paid requests are not silently retried.
+Chat/TTS requests time out after 20 seconds; local voice scoring after 15 seconds and enrollment after 45 seconds; paid requests are not silently retried.
 
 A generated 3D human sprite atlas supplies expressions, blinking and mouth poses;
 Framer Motion adds breathing and head tilts. Web Audio analyses audible TTS to
 select mouth opening/shape. This is audio-reactive lip sync, not phoneme alignment.
 Artwork and its prompt are in `public/avatars/`. Physical microphone behavior,
-Android performance and sustained 60 FPS require device QA; browser-control
-infrastructure was unavailable during development.
+Android performance and sustained 60 FPS require device QA; browser-control infrastructure was unavailable during integration. Microphone capture
+uses AudioWorklet rather than animation frames, stays open on ordinary window blur,
+and resumes a suspended context on focus/visibility return. Browser/OS background
+suspension, denied permissions and the deliberate 30-second idle stop still apply.
+Physical background-tab behavior requires device QA.
+
+Integration validation: JavaScript policy/API/audio lifecycle tests, Python recognition
+tests with synthetic embeddings, a production build, a running private service info
+request, and actual FFmpeg + ECAPA inference on a generated tone. No speaker accuracy
+or end-to-end microphone claim follows from synthetic tests. Use consenting held-out
+speaker recordings for genuine/impostor, replay and cloned-voice evaluation. No paid
+ElevenLabs/Keera requests were made during this integration.
 
 ---
 

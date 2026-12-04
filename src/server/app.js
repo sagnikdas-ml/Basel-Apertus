@@ -1,12 +1,14 @@
 import { HOTEL_NAME } from '../shared/hotel.ts';
 import { createHotelStore } from './hotel-store.js';
-import { isAllowedLanguage, spokenLanguage, languageInstruction, transcriptAllowed } from '../shared/languages.ts';
+import { isAllowedLanguage, spokenLanguage, transcriptAllowed } from '../shared/languages.ts';
 import express from 'express';
 import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
 import { completionTokens } from './stream.js';
 import { conciergePrompt } from './concierge-prompt.js';
 import { createFrontDesk } from './front-desk.js';
-import { createReceptionDialogue } from './reception-dialogue.js';
+import { createReceptionWorkflow } from './reception-workflow.js';
+import { createVoiceService } from './voice-service.js';
+import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +18,7 @@ export function createApp(env = process.env, request = fetch, voiceClient) {
   const store = createHotelStore(env.AURI_DATA_DIR);
   const hotelName = env.HOTEL_NAME || HOTEL_NAME;
   const frontDesk = createFrontDesk(undefined, Date.now, store);
-  const dialogue = createReceptionDialogue(frontDesk, Date.now, store);
+  const dialogue = createReceptionWorkflow(frontDesk, createVoiceService(env, request), store);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     const started = performance.now();
@@ -95,19 +97,34 @@ export function createApp(env = process.env, request = fetch, voiceClient) {
     const data = await voiceRequest(res, options => eleven.tokens.singleUse.create('realtime_scribe', {}, options));
     res.json({ token: data.token, model: env.ELEVENLABS_REALTIME_MODEL || 'scribe_v2_realtime' });
   });
-  for (const [route, method] of [['identity', 'identify'], ['passport', 'passport'], ['card', 'card']]) {
-    app.post(`/api/front-desk/${route}`, (req, res) => {
-      const result = frontDesk[method](req.body, req.socket.remoteAddress);
-      res.status(result.status).json(result.body);
-    });
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 512 * 1024, files: 1, fields: 3, fieldSize: 256 } });
+  function receptionState(reception) {
+    return { type: 'reception', replyLanguage: reception.replyLanguage || 'en', verifying: reception.verifying ?? !!reception.question, conversationToken: reception.token, receiptToken: reception.receiptToken || '', capture: reception.capture || null, completed: reception.completed || null };
   }
-  app.post('/api/front-desk/verify', (req, res) => {
-    const result = frontDesk.verify(req.body, req.socket.remoteAddress);
-    res.status(result.status).json(result.body);
+  function sendReception(res, reception, streaming = true) {
+    if (reception.error) return res.status(reception.status || 400).json({ error: reception.error });
+    const text = reception.reply || reception.question;
+    const state = receptionState(reception);
+    store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
+    if (!streaming) return res.json({ text, ...state });
+    textStream(res); res.write(JSON.stringify(state) + '\n'); res.write(JSON.stringify({ type: 'text', text }) + '\n'); res.end(JSON.stringify({ type: 'done' }) + '\n');
+  }
+  app.post('/api/front-desk/voice-samples', upload.array('files', 1), async (req, res) => {
+    const result = await dialogue.samples(req.body.conversationToken, req.body.requestId, req.files || [], req.body.captureError === 'true');
+    sendReception(res, result);
   });
-  app.post('/api/front-desk/complete', (req, res) => {
-    const result = frontDesk.complete(req.body);
-    res.status(result.status).json(result.body);
+  app.post('/api/front-desk/cancel', (req, res) => { dialogue.cancel(req.body.conversationToken); res.json({ cancelled: true }); });
+  app.post('/api/front-desk/form', async (req, res) => {
+    const result = await dialogue.form(req.body, req.socket.remoteAddress);
+    if (result.error || result.reply && !result.completed && !result.capture) return res.status(result.status || 401).json({ error: result.error || result.reply });
+    res.json({ ...receptionState(result), text: result.reply || result.question, stage: result.stage || 'conversation', verified: result.verified, verificationToken: result.verificationToken });
+  });
+  // Legacy credential endpoints cannot mint proofs outside the session policy.
+  for (const route of ['identity', 'passport', 'card', 'verify']) app.post(`/api/front-desk/${route}`, (_req, res) => res.status(410).json({ error: 'Use the session-bound reception workflow.' }));
+  app.post('/api/front-desk/complete', async (req, res) => {
+    const result = await dialogue.completeForm(req.body);
+    if (result.error) return res.status(result.status || 403).json({ error: result.error });
+    res.status(result.completed ? 200 : 401).json(result.completed ? { ...result.completed, conversationToken: result.token } : { error: result.reply });
   });
   app.post(['/api/chat', '/api/chat/stream'], requireConfig(['LLM_NAME', 'LLM_BASE_URL', 'LLM_API_KEY']), async (req, res) => {
     let { messages } = req.body;
@@ -116,30 +133,11 @@ export function createApp(env = process.env, request = fetch, voiceClient) {
     if (!Array.isArray(messages) || !messages.length || messages.length > 24 || messages.some(m => !['user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || !m.content.trim() || m.content.length > 3000) || messages.at(-1).role !== 'user') {
       return res.status(400).json({ error: 'Please send a valid conversation (up to 24 messages).' });
     }
-    store.log('conversation.user', { session: store.sessionId(req.body.conversationToken), language: language || 'auto', text: req.body.conversationToken ? '[Private session message omitted]' : store.redact(messages.at(-1).content) });
-    const reception = dialogue.advance(req.body.conversationToken, messages.at(-1).content, language, req.socket.remoteAddress);
+    const reception = await dialogue.advance(req.body.conversationToken, messages.at(-1).content, language, req.socket.remoteAddress);
+    store.log('conversation.user', { session: store.sessionId(reception?.token || req.body.conversationToken), language: language || 'auto', text: reception?.privateHistory || req.body.conversationToken ? '[Private session message omitted]' : store.redact(messages.at(-1).content) });
     if (reception?.handled) {
-      let text = reception.reply;
-      if (reception.question) {
-        // Apertus asks the next question; it receives no guest identifiers or records.
-        // The exact approved question is the fallback if generation deviates.
-        const generated = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
-          method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: env.LLM_NAME, messages: [
-            { role: 'system', content: `You are Auri, a friendly hotel receptionist conducting a private guest verification. Ask exactly the approved question, verbatim, with no greeting, answer, extra details or claims of verification. ${languageInstruction(language)}` },
-            { role: 'user', content: `Approved question: ${reception.question}` },
-          ], temperature: 0, max_tokens: 70, stream: false }),
-        });
-        const candidate = generated.choices?.[0]?.message?.content?.trim();
-        text = candidate === reception.question ? candidate : reception.question;
-      }
-      store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
-      const state = { type: 'reception', replyLanguage: reception.replyLanguage || 'en', verifying: !!reception.question, conversationToken: reception.token, receiptToken: reception.receiptToken || '', completed: reception.completed || null };
-      if (streaming) {
-        textStream(res);
-        res.write(JSON.stringify(state) + '\n'); res.write(JSON.stringify({ type: 'text', text }) + '\n');
-        res.end(JSON.stringify({ type: 'done' }) + '\n');
-      } else res.json({ text, ...state });
+      // Approved backend questions need no extra model round trip.
+      sendReception(res, reception, streaming);
       return;
     }
     if (reception?.privateHistory) messages = [messages.at(-1)];
@@ -208,7 +206,7 @@ export function createApp(env = process.env, request = fetch, voiceClient) {
     if (res.headersSent && res.getHeader('Content-Type') === 'application/octet-stream') { res.destroy(); return; }
     if (res.headersSent) { res.end(JSON.stringify({ type: 'error', error: 'The response stream was interrupted. Please try again.' }) + '\n'); return; }
     const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : err.status || (err.type === 'entity.parse.failed' ? 400 : 502);
-    res.status(status).json({ error: err.name === 'AbortError' ? 'The request timed out. Please try again.' : err.code === 'LIMIT_FILE_SIZE' ? 'Recording is too large. Please keep it under 60 seconds.' : status === 502 && !err.status ? 'Could not reach the AI service. Check your connection and endpoint.' : err.message });
+    res.status(status).json({ error: err.name === 'AbortError' ? 'The request timed out. Please try again.' : err.code === 'LIMIT_FILE_SIZE' ? 'Recording is too large. Please record a short voice sample.' : status === 502 && !err.status ? 'Could not reach the AI service. Check your connection and endpoint.' : err.message });
   });
   return app;
 }

@@ -1,10 +1,11 @@
 import { hotelGreeting } from '../shared/hotel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioEngine } from './audio';
-import { replyTokens } from './realtime';
+import { replyTokens, voiceSampleTokens } from './realtime';
+import { recordVoiceSample } from './microphone';
 import { openLiveMicrophone } from './stt';
 import type { LiveMicrophone } from './stt';
-import type { ReceptionState } from './realtime';
+import type { ReceptionState, VoiceCapture } from './realtime';
 export type Mood = 'idle' | 'listening' | 'thinking' | 'speaking' | 'happy' | 'confused' | 'goodbye';
 export type Message = { role: 'user' | 'assistant'; content: string };
 export const GREETING = hotelGreeting('en');
@@ -31,6 +32,9 @@ export function useConcierge() {
   const receptionReceipt = useRef('');
   const conversationToken = useRef('');
   const verifying = useRef(false);
+  const pendingCapture = useRef<VoiceCapture | null>(null);
+  const recordingSample = useRef(false);
+  const [capturing, setCapturing] = useState(false);
   const [receptionState, setReceptionState] = useState<ReceptionState | null>(null);
   const continuous = useRef(false);
   const greeted = useRef(false);
@@ -72,15 +76,31 @@ export function useConcierge() {
   };
   const finishTurn = async (signal: AbortSignal, goodbye = false) => {
     if (signal.aborted) return;
+    if (pendingCapture.current) {
+      const capture = pendingCapture.current; pendingCapture.current = null;
+      const body = new FormData(); body.set('conversationToken', conversationToken.current); body.set('requestId', capture.requestId);
+      recordingSample.current = true; setCapturing(true);
+      setHeard(''); setMood('listening');
+      try {
+        const audio = await recordVoiceSample(signal, capture.targetSeconds, seconds => {
+          setCaption(`Voice sample ${capture.sampleIndex + 1} of ${capture.total} · ${Math.ceil(capture.targetSeconds - seconds)}s · ${capture.prompt}`);
+        });
+        body.append('files', audio, 'voice-sample.wav');
+      } catch (error) { if (signal.aborted) return; body.set('captureError', 'true'); }
+      finally { recordingSample.current = false; setCapturing(false); }
+      if (signal.aborted) return;
+      await respond('', signal, onReception => voiceSampleTokens(body, signal, onReception));
+      return;
+    }
     setMood(goodbye ? 'goodbye' : 'happy');
     if (goodbye) { continuous.current = false; setActive(false); }
     if (continuous.current) await listenRef.current();
   };
-  const respond = async (text: string, signal: AbortSignal) => {
+  const respond = async (text: string, signal: AbortSignal, supplied?: (onReception: (state: ReceptionState) => void) => AsyncGenerator<string>) => {
     setMood('thinking'); setCaption(text); setHeard(text);
     const previous = history.current;
     const next: Message[] = [...previous, { role: 'user' as const, content: text }].slice(-20);
-    const stored: Message[] = [...previous, { role: 'user' as const, content: verifying.current ? '[Private verification answer provided]' : text }].slice(-20);
+    const stored: Message[] = supplied ? previous : [...previous, { role: 'user' as const, content: verifying.current ? '[Private verification answer provided]' : text }].slice(-20);
     history.current = stored; setMessages(stored);
     let answer = '', pendingSpeech = '', turnLanguage = language;
     let playback: Promise<void> = Promise.resolve();
@@ -101,11 +121,13 @@ export function useConcierge() {
       }).catch(error => { playbackError = error; });
     };
     const onReception = (state: ReceptionState) => {
+      if (!supplied && stored.at(-1)?.role === 'user') { stored[stored.length - 1] = { role: 'user', content: '[Private reception message provided]' }; setHeard(''); setMessages([...stored]); }
+
       turnLanguage = state.replyLanguage || language;
-      conversationToken.current = state.conversationToken; verifying.current = state.verifying;
+      conversationToken.current = state.conversationToken; verifying.current = state.verifying || !!state.capture; pendingCapture.current = state.capture || null;
       receptionReceipt.current = state.receiptToken || ''; setReceptionState(state);
     };
-    const tokens = replyTokens(next, language, signal, receptionReceipt.current, conversationToken.current, onReception);
+    const tokens = supplied ? supplied(onReception) : replyTokens(next, language, signal, receptionReceipt.current, conversationToken.current, onReception);
     for await (const token of tokens) {
       if (signal.aborted) return;
       answer += token; pendingSpeech += token; setCaption(answer);
@@ -167,6 +189,7 @@ export function useConcierge() {
   }, [language]);
   const microphone = async () => {
     if (!health?.ready) { setError('Auri needs a connection first. Open Connection details to see the missing settings.'); return; }
+    if (recordingSample.current) { stop(); return; }
     if (mood === 'listening') { recorder.current?.stop(); return; }
     automaticallyStarted.current = true;
     cancel(); continuous.current = true; setActive(true); setError('');
@@ -187,11 +210,25 @@ export function useConcierge() {
     const signal = controller.current.signal;
     try { await engine.current.unlock(); await respond(text.trim(), signal); } catch (err) { fail(err, signal); }
   };
-  const receptionResult = async (receiptToken: string) => {
+  const receptionWorkflow = async (state: ReceptionState) => {
+    cancel(); continuous.current = true; setActive(true); setError('');
+    const signal = controller.current.signal;
+    try {
+      await engine.current.unlock();
+      await respond('', signal, async function* (onReception) { onReception(state); yield state.text || 'Let’s continue.'; });
+    } catch (error) { fail(error, signal); }
+  };
+  const receptionResult = async (receiptToken: string, token = '') => {
+    if (token) conversationToken.current = token;
     receptionReceipt.current = receiptToken;
     await send(language === 'de' ? 'Bitte bestätige das Ergebnis meiner Rezeptionsanfrage.' : 'Please confirm the result of my reception request.');
   };
-  const stop = () => { continuous.current = false; cancel(); setActive(false); setMood('idle'); setCaption('I’m right here whenever you need me.'); };
+  const stop = () => {
+    if (verifying.current || recordingSample.current || pendingCapture.current) {
+      void fetch('/api/front-desk/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationToken: conversationToken.current }) }).catch(() => {});
+      conversationToken.current = ''; verifying.current = false; pendingCapture.current = null;
+    }
+    continuous.current = false; cancel(); setActive(false); setMood('idle'); setCaption('I’m right here whenever you need me.'); };
   const reset = () => { stop(); history.current = []; receptionReceipt.current = ''; conversationToken.current = ''; verifying.current = false; setReceptionState(null); setMessages([]); setCaption(GREETING); greeted.current = false; setError(''); };
   const toggleMute = () => { if (!muted) engine.current.stop(); setMuted(!muted); };
   // Start the hear → reply → hear loop once, as soon as services are ready.
@@ -203,5 +240,5 @@ export function useConcierge() {
     continuous.current = true; setActive(true);
     void listenRef.current();
   }, [health?.ready]);
-  return { mood, messages, caption, heard, error, health, language, setLanguage, muted, toggleMute, active, microphone, send, receptionState, receptionResult, stop, reset, refresh, setError };
+  return { mood, capturing, messages, caption, heard, error, health, language, setLanguage, muted, toggleMute, active, microphone, send, receptionState, receptionResult, receptionWorkflow, stop, reset, refresh, setError };
 }

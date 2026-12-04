@@ -117,7 +117,9 @@ test('Apertus receives only server-confirmed reception outcomes, never the guest
     system = JSON.parse(options.body).messages[0].content;
     return Response.json({ choices: [{ message: { content: 'Your replacement demo keycard is ready.' } }] });
   });
-  const verified = await (await post('front-desk/verify', { action: 'lockout', lastName: 'Everly', roomNumber: '101', passportNumber: 'BB5623756', cardLast4: '0007' })).json();
+  const identity = await (await post('front-desk/form', { action: 'lockout', lastName: 'Everly', roomNumber: '101' })).json();
+  await post('front-desk/form', { conversationToken: identity.conversationToken, passportNumber: 'BB5623756' });
+  const verified = await (await post('front-desk/form', { conversationToken: identity.conversationToken, cardLast4: '0007' })).json();
   const completed = await (await post('front-desk/complete', { action: 'lockout', verificationToken: verified.verificationToken })).json();
   await post('chat', { messages: [{ role: 'user', content: 'Please confirm the result.' }], receiptToken: completed.receiptToken });
   assert.match(system, /replacement demo keycard receipt was created/);
@@ -139,4 +141,31 @@ test('realtime STT issues a short-lived token without exposing the API key', asy
   const { post } = await fixture(t, undefined, voice);
   const response = await post('realtime-token', { language: 'auto' });
   assert.deepEqual(await response.json(), { token: 'short-lived-token', model: 'scribe_v2_realtime' });
+});
+
+test('legacy form endpoints and forged proofs cannot bypass the session policy', async t => {
+  const { post } = await fixture(t, () => { throw new Error('No provider call expected'); });
+  const credentials = { action: 'lockout', lastName: 'Everly', roomNumber: '101', passportNumber: 'BB5623756', cardLast4: '0007', verified: true, verificationToken: 'forged', strong_match: true, scores: [1] };
+  for (const route of ['identity', 'passport', 'card', 'verify']) assert.equal((await post(`front-desk/${route}`, credentials)).status, 410);
+  assert.equal((await post('front-desk/complete', credentials)).status, 403);
+  assert.equal((await post('front-desk/voice-samples', credentials)).status, 403);
+});
+
+test('voice samples use server-bound guest/action and strong private evidence, never browser scores', async t => {
+  const { base, post } = await fixture(t, async (url, options) => {
+    assert.equal(url, 'http://127.0.0.1:8001/api/voiceprint/enroll');
+    assert.equal(options.headers['X-Voice-Service-Token'], 'test-private-voice-service-token');
+    const id = options.body.get('guest_id'); assert.equal(options.body.getAll('files').length, 3);
+    return Response.json({ guest_id: id, status: 'enrolled', expires_at_utc: new Date(Date.now() + 86400000).toISOString() });
+  }, undefined, { ...env, VOICEPRINT_SERVICE_URL: 'http://127.0.0.1:8001', VOICEPRINT_SERVICE_TOKEN: 'test-private-voice-service-token' });
+  let result = await (await post('chat', { messages: [{ role: 'user', content: "I'm Emily Hart and I want to check in, passport QA1234567, card ending in 0042" }] })).json();
+  assert.match(result.text, /three short/);
+  result = await (await post('chat', { conversationToken: result.conversationToken, messages: [{ role: 'user', content: 'yes' }] })).json();
+  for (let i = 0; i < 3; i++) {
+    const body = new FormData(); body.set('conversationToken', result.conversationToken); body.set('requestId', result.capture.requestId); body.append('files', new Blob([`synthetic audio ${i}`], { type: 'audio/wav' }), 'sample.wav');
+    const response = await fetch(`${base}/api/front-desk/voice-samples`, { method: 'POST', body }); assert.equal(response.status, 200);
+    const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line)); result = events.find(item => item.type === 'reception');
+  }
+  assert.equal(result.completed.action, 'check_in'); assert.equal(result.completed.keycard.roomNumber, '317');
+  assert.equal((await post('front-desk/complete', { verificationToken: result.conversationToken, action: 'lockout' })).status, 403);
 });

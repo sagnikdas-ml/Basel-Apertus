@@ -7,7 +7,8 @@
     "dev": "concurrently -k -n api,web \"node --watch src/server/index.js\" \"vite --host 0.0.0.0\"",
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production node src/server/index.js",
-    "test": "node --test src/server/*.test.js src/lib/*.test.js"
+    "test": "node --test src/server/*.test.js src/lib/*.test.js",
+    "voice": "bash recognition/run_local.sh"
   },
   "dependencies": {
     "@elevenlabs/client": "^1.39.0",
@@ -16,6 +17,7 @@
     "express": "^5.1.0",
     "framer-motion": "^12.23.24",
     "lucide-react": "^0.468.0",
+    "multer": "^2.5.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

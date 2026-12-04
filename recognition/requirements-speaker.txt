@@ -1,0 +1,8 @@
+# Install matching CPU-only torch and torchaudio FIRST using install_speaker.sh.
+speechbrain==1.0.3
+huggingface-hub==0.25.2
+scipy>=1.11,<1.15
+soundfile>=0.12,<1
+
+# Bundled local FFmpeg fallback on macOS/Linux; no system installation needed.
+imageio-ffmpeg==0.6.0

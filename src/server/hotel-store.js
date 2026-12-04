@@ -10,9 +10,19 @@ export function createHotelStore(directory, now = Date.now) {
     if (existsSync(statePath)) state = JSON.parse(readFileSync(statePath, 'utf8'));
   }
   return {
-    hydrate(records) { for (const record of records) { const saved = state[record.guest_id]; if (saved) for (const key of ['status', 'checkedInAt', 'checkedOutAt', 'lastKeycardIssuedAt', 'keycardIssueCount']) if (saved[key] !== undefined) record[key] = saved[key]; } },
+    hydrate(records) {
+      if (state.schemaVersion === 2 && Array.isArray(state.guests)) {
+        records.splice(0, records.length, ...state.guests.map(guest => ({ ...guest })));
+      } else {
+        // Migrate the original operational-only file without changing the seed CSV.
+        for (const record of records) {
+          const saved = state[record.guest_id];
+          if (saved) for (const key of ['status', 'checkedInAt', 'checkedOutAt', 'lastKeycardIssuedAt', 'keycardIssueCount']) if (saved[key] !== undefined) record[key] = saved[key];
+        }
+      }
+    },
     save(records) {
-      state = Object.fromEntries(records.map(record => [record.guest_id, { status: record.status, checkedInAt: record.checkedInAt || null, checkedOutAt: record.checkedOutAt || null, lastKeycardIssuedAt: record.lastKeycardIssuedAt || null, keycardIssueCount: record.keycardIssueCount || 0 }]));
+      state = { schemaVersion: 2, guests: records.map(record => ({ ...record })) };
       if (statePath) { writeFileSync(`${statePath}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 }); renameSync(`${statePath}.tmp`, statePath); }
     },
     log(event, fields = {}) { if (folder) appendFileSync(join(folder, 'events.jsonl'), JSON.stringify({ time: new Date(now()).toISOString(), event, ...fields }) + '\n', { mode: 0o600 }); },

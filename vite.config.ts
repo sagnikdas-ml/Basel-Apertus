@@ -6,7 +6,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/src/server/data/**', '**/.local/**'] },
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/src/server/data/**', '**/.local/**', '**/recognition/private_data/**', '**/recognition/models/**', '**/recognition/.venv/**', '**/auth/**'] },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:3001',

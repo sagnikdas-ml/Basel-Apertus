@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 const words = { zero: '0', oh: '0', null: '0', one: '1', eins: '1', ein: '1', two: '2', zwei: '2', three: '3', drei: '3', four: '4', vier: '4', five: '5', fünf: '5', six: '6', sechs: '6', seven: '7', sieben: '7', eight: '8', acht: '8', nine: '9', neun: '9', zéro: '0', un: '1', deux: '2', trois: '3', quatre: '4', cinq: '5', sept: '7', huit: '8', neuf: '9', uno: '1', due: '2', tre: '3', quattro: '4', cinque: '5', sei: '6', sette: '7', otto: '8', nove: '9' };
 function spokenDigits(text) { return text.toLowerCase().replace(/\b(zero|oh|null|one|eins|ein|two|zwei|three|drei|four|vier|five|fünf|six|sechs|seven|sieben|eight|acht|nine|neun|zéro|un|deux|trois|quatre|cinq|sept|huit|neuf|uno|due|tre|quattro|cinque|sei|sette|otto|nove)\b/giu, value => words[value.toLowerCase()]); }
-function answerValue(field, text) {
+export function answerValue(field, text) {
   if (/\b(maybe|perhaps|guess|unsure|not|don.t|cannot|can.t|vielleicht|nicht|unsicher)\b/i.test(text)) return '';
   let value = text.trim().replace(/[.!?]+$/, '').trim();
   if (field === 'fullName') return value.replace(/^(?:my (?:full )?name is|i am|i'm|mein name ist|ich heiße|ich heisse|ich bin)\s+/i, '').trim();
@@ -21,7 +21,7 @@ const questions = {
   en: { identity: 'What is your room number and last name?', room: 'What is your room number?', name: 'What is your last name?', passport: 'What is your passport number? You can spell the letters and digits.', card: 'What are the last four digits of the card used for your reservation?' },
   de: { identity: 'Wie lauten Ihre Zimmernummer und Ihr Nachname?', room: 'Wie lautet Ihre Zimmernummer?', name: 'Wie lautet Ihr Nachname?', passport: 'Wie lautet Ihre Passnummer? Sie können die Buchstaben und Ziffern einzeln nennen.', card: 'Wie lauten die letzten vier Ziffern der Karte Ihrer Reservierung?' },
 };
-function surname(text, introductory = false) {
+export function surname(text, introductory = false) {
   const explicit = text.match(/(?:last name|surname|nachname|nom de famille|cognome)(?: is| ist| est| è)?\s+([\p{L}][\p{L}'’-]*)/iu);
   if (explicit) return explicit[1];
   const intro = text.match(/\b(?:my name is|i am|i'm|mein name ist|ich heiße|ich heisse|ich bin)\s+([\p{L}]+(?:\s+[\p{L}]+)?)(?=[,.!?]|\s+(?:and|und|i|ich)\b|$)/iu);

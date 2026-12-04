@@ -1,0 +1,26 @@
+# Never commit credentials, voice biometric data, recordings, models, or local environments.
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.log
+private_data/
+models/
+pretrained_models/
+evaluation_results/
+voice_samples/
+*.sqlite
+*.sqlite3
+*.db
+*.wav
+*.mp3
+*.webm
+*.m4a
+*.ogg
+*.flac
+*.aac
+*.mp4
+.DS_Store
