@@ -12,3 +12,7 @@
 .voice-authenticated{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;max-width:680px;margin:18px auto 0;padding:14px 18px;border:1px solid #cbdcbd;border-radius:14px;background:#eaf3e1;color:#52744c;font-size:13px}.voice-authenticated>svg{flex-shrink:0}.voice-authenticated button{border:0;border-radius:8px;padding:8px 12px;background:#54764f;color:#fff;font-size:12px}
 .basel-starter{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;background:transparent;color:#6b8660;padding:12px 16px;font-size:13px;margin-top:8px;border-radius:10px}.basel-starter:hover{background:#eaf0e3}
 .heard-caption{font-size:12px;line-height:1.5;color:#8c9c81;max-height:38px;overflow:auto;padding:0 16px;margin:3px auto 0;max-width:550px;scrollbar-width:thin}
+
+.passport-choice{max-width:360px;margin:18px auto}.passport-scanner video{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:12px;background:#1c3029}.passport-scanner>p{font-size:13px;line-height:1.6;color:#607852}.passport-scanner label{display:block;font-size:13px;color:#607852}.passport-scanner input{display:block;width:100%;margin-top:8px;padding:12px;border:1px solid #d5dfcb;border-radius:10px;background:white}
+
+.document-upload{margin:16px 0}.document-upload>span{display:flex;align-items:center;gap:8px}.passport-scanner input[type=file]{font-size:12px}.document-detected{padding:10px 12px;border-radius:10px;background:#e4eddb}

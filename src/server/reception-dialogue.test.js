@@ -6,9 +6,9 @@ const start = () => createReceptionDialogue(createFrontDesk());
 const advance = (d, token, text) => d.advance(token, text, 'auto', 'test-client');
 test('room and surname, passport, then card authenticate in strict order', () => {
   const d = start(), first = advance(d, '', 'I forgot my keycard.'); const token = first.token;
-  assert.match(first.question, /room number and last name/);
-  const identity = advance(d, token, 'My room is one zero one and my last name is Everly.'); assert.match(identity.question, /passport/); assert.equal(identity.completed, undefined);
-  const passport = advance(d, token, 'B B five six two three seven five six'); assert.match(passport.question, /last four/);
+  assert.match(first.question, /room number and last name/); assert.equal(first.stage, 'identity');
+  const identity = advance(d, token, 'My room is one zero one and my last name is Everly.'); assert.match(identity.question, /passport/); assert.equal(identity.completed, undefined); assert.equal(identity.stage, 'passport');
+  const passport = advance(d, token, 'B B five six two three seven five six'); assert.match(passport.question, /last four/); assert.equal(passport.stage, 'card');
   const result = advance(d, token, 'zero zero zero seven'); assert.equal(result.completed.keycard.roomNumber, '101'); assert.match(result.reply, /authenticated/);
 });
 test('wrong room and surname stop immediately, without asking for passport or card', () => {

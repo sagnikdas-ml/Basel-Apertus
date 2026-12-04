@@ -13,7 +13,7 @@ function answerValue(field, text) {
     return sequences.length === 1 ? sequences[0].replace(/\D/g, '') : '';
   }
   value = spokenDigits(value.replace(/^(?:(?:my )?(?:demo )?passport(?: number)?(?: is)?\s*|(?:meine? )?(?:demo[- ]?)?passnummer(?: ist)?\s*|(?:mon )?(?:numéro de )?passeport(?: est)?\s*|(?:il )?(?:numero (?:del |di )?)?(?:mio )?passaporto(?: è)?\s*)/i, '')).toUpperCase().replace(/[^A-Z0-9]/g, '');
-  return /^[A-Z]{2}\d{7}$/.test(value) ? value : '';
+  return /^[A-Z0-9]{5,20}$/.test(value) ? value : '';
 }
 const questions = {
   fr: { identity: 'Quels sont votre numéro de chambre et votre nom de famille ?', room: 'Quel est votre numéro de chambre ?', name: 'Quel est votre nom de famille ?', passport: 'Quel est votre numéro de passeport ? Vous pouvez épeler les lettres et les chiffres.', card: 'Quels sont les quatre derniers chiffres de la carte utilisée pour votre réservation ?' },
@@ -80,7 +80,7 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         sessions.set(token, session);
       }
       const q = questions[session.lang];
-      const ask = () => ({ token, replyLanguage: session.lang, handled: true, question: q[session.stage === 'identity' ? session.roomNumber ? 'name' : session.lastName ? 'room' : 'identity' : session.stage], action: session.action, privateHistory: true });
+      const ask = () => ({ token, stage: session.stage, replyLanguage: session.lang, handled: true, question: q[session.stage === 'identity' ? session.roomNumber ? 'name' : session.lastName ? 'room' : 'identity' : session.stage], action: session.action, privateHistory: true });
       const deny = () => {
         session.finished = true; session.roomNumber = ''; session.lastName = ''; session.checkpointToken = '';
         return { token, replyLanguage: session?.lang || preferred, handled: true, reply: session.lang === 'fr' ? 'La vérification a échoué ; aucune carte ne peut être remise, veuillez contacter la réception.' : session.lang === 'it' ? 'La verifica non è riuscita; non è autorizzata alcuna tessera, si rivolga alla reception.' : session.lang === 'de' ? 'Die Überprüfung ist fehlgeschlagen; Sie dürfen keine Schlüsselkarte erhalten, bitte wenden Sie sich an die Rezeption.' : 'Verification failed; you are not authorized to receive a keycard, so please contact reception staff.', privateHistory: true };

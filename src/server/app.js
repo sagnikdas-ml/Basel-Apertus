@@ -134,7 +134,7 @@ export function createApp(env = process.env, request = fetch, voiceClient) {
         text = candidate === reception.question ? candidate : reception.question;
       }
       store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
-      const state = { type: 'reception', replyLanguage: reception.replyLanguage || 'en', verifying: !!reception.question, conversationToken: reception.token, receiptToken: reception.receiptToken || '', completed: reception.completed || null };
+      const state = { type: 'reception', stage: reception.stage || null, replyLanguage: reception.replyLanguage || 'en', verifying: !!reception.question, conversationToken: reception.token, receiptToken: reception.receiptToken || '', completed: reception.completed || null };
       if (streaming) {
         textStream(res);
         res.write(JSON.stringify(state) + '\n'); res.write(JSON.stringify({ type: 'text', text }) + '\n');

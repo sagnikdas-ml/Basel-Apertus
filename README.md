@@ -104,6 +104,38 @@ Speech is processed by ElevenLabs. Check-in/out and keycard issuance are simulat
 no physical door, encoder, booking platform or payment system is connected.
 Static knowledge matching is not production identity assurance.
 
+## ID and passport camera scan
+
+When voice verification reaches the passport question, **Scan ID / passport with
+camera** appears. Click it, allow camera access, fill the frame with the document,
+and choose **Capture and read ID / passport**. Alternatively, upload a JPEG, PNG
+or WebP (up to 20 MB). Review/correct the document number, then select **Use this
+document number**. The existing backend match still controls verification.
+
+The extractor supports Swiss identity card fronts (including the supplied specimen
+layout), TD3 passport MRZs, TD1/TD2 identity card MRZs, labelled document numbers,
+and the synthetic demo format. Show a passport photo page with both MRZ lines
+visible; for an ID without a readable front number, try the reverse MRZ. Sparse
+text OCR falls back to a block pass when no number is found. MRZ number check
+digits are reported; they do not establish document authenticity. Extended MRZ
+numbers, unsupported layouts and ambiguous reads may require manual entry.
+
+Pretrained Tesseract.js needs no training, API account or new secret. OCR runs in
+the browser; images are neither uploaded nor saved. The first scan requires
+internet to download OCR assets. Closing the scanner stops camera tracks. Camera
+access requires localhost or HTTPS. The model/worker download and OCR have a
+60-second timeout with manual entry available on failure.
+
+The Swiss specimen image was tested through the OCR engine and extracted
+`RRW112B`. A generated passport specimen was also used to check MRZ extraction.
+This is a small functional check, not an accuracy benchmark. Physical webcam
+quality and browser permissions still need a laptop test.
+
+Recognition and authentication are separate: the supplied specimen and real IDs
+will not authenticate against the existing fictional guest CSV unless the stored
+document number matches. For an authorized demo, use a fictional document number
+from that CSV. No identity record is changed by scanning.
+
 ## Guest memory and logs
 
 After verification, trusted model context includes first name, current stay status

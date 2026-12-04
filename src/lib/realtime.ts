@@ -1,4 +1,4 @@
-export type ReceptionState = { replyLanguage?: string; verifying: boolean; conversationToken: string; receiptToken: string; completed: null | { action: string; keycard: null | { id: string; roomNumber: string; label: string } } };
+export type ReceptionState = { stage?: 'identity' | 'passport' | 'card' | null; replyLanguage?: string; verifying: boolean; conversationToken: string; receiptToken: string; completed: null | { action: string; keycard: null | { id: string; roomNumber: string; label: string } } };
 
 async function* streamReply(route: string, body: object, signal: AbortSignal, onReception?: (state: ReceptionState) => void) {
   const timeoutSignal = AbortSignal.any([signal, AbortSignal.timeout(22000)]);
