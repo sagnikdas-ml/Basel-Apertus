@@ -1,4 +1,4 @@
-export type ReceptionState = { stage?: 'identity' | 'passport' | 'card' | null; replyLanguage?: string; verifying: boolean; conversationToken: string; receiptToken: string; completed: null | { action: string; keycard: null | { id: string; roomNumber: string; label: string } } };
+export type ReceptionState = { endConversation?: boolean; displayName?: string; scanContextToken?: string; history?: { role: 'user' | 'assistant'; content: string }[]; stage?: 'identity' | 'passport' | 'card' | 'full_name' | 'spelling' | 'introduction' | null; replyLanguage?: string; verifying: boolean; conversationToken: string; receiptToken: string; completed: null | { action: string; keycard: null | { id: string; roomNumber: string; label: string } } };
 
 async function* streamReply(route: string, body: object, signal: AbortSignal, onReception?: (state: ReceptionState) => void) {
   const timeoutSignal = AbortSignal.any([signal, AbortSignal.timeout(22000)]);
@@ -25,6 +25,6 @@ async function* streamReply(route: string, body: object, signal: AbortSignal, on
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
-export async function* replyTokens(messages: { role: string; content: string }[], language: string, signal: AbortSignal, receiptToken = '', conversationToken = '', onReception?: (state: ReceptionState) => void) {
-  yield* streamReply('chat/stream', { messages, language, receiptToken, conversationToken }, signal, onReception);
+export async function* replyTokens(messages: { role: string; content: string }[], language: string, signal: AbortSignal, receiptToken = '', conversationToken = '', onReception?: (state: ReceptionState) => void, voiceTurnToken = '', scanContextToken = '', documentData?: { number: string; name: string }) {
+  yield* streamReply('chat/stream', { messages, language, receiptToken, conversationToken, voiceTurnToken, scanContextToken, documentData }, signal, onReception);
 }

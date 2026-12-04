@@ -16,3 +16,12 @@
 .passport-choice{max-width:360px;margin:18px auto}.passport-scanner video{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:12px;background:#1c3029}.passport-scanner>p{font-size:13px;line-height:1.6;color:#607852}.passport-scanner label{display:block;font-size:13px;color:#607852}.passport-scanner input{display:block;width:100%;margin-top:8px;padding:12px;border:1px solid #d5dfcb;border-radius:10px;background:white}
 
 .document-upload{margin:16px 0}.document-upload>span{display:flex;align-items:center;gap:8px}.passport-scanner input[type=file]{font-size:12px}.document-detected{padding:10px 12px;border-radius:10px;background:#e4eddb}
+
+.current-person{font-size:16px;font-weight:600;color:#486f51;margin:8px auto;min-height:20px}
+
+/* Smile by default; concern is reserved for a guest's difficulty. */
+.expression-warm.mood-idle .memoji-sprite,.expression-warm.mood-listening .memoji-sprite{background-position:100% 100%}
+.expression-warm.mood-confused .memoji-sprite{background-position:0% 0%}
+.expression-warm.mood-listening .memoji-blink{display:none}
+.expression-concerned .memoji-sprite{background-position:66.666667% 100%}
+.expression-concerned .memoji-blink{display:none}

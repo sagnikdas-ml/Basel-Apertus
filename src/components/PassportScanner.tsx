@@ -4,7 +4,7 @@ import type { PSM, Worker } from 'tesseract.js';
 import { readIdentity } from '../lib/passport';
 import type { IdentityReading } from '../lib/passport';
 
-export function PassportScanner({ onConfirm }: { onConfirm: (number: string) => void }) {
+export function PassportScanner({ onConfirm }: { onConfirm: (number: string, document?: { number: string; name: string }) => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const worker = useRef<Worker | null>(null);
@@ -15,6 +15,7 @@ export function PassportScanner({ onConfirm }: { onConfirm: (number: string) => 
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Opening camera…');
   const [number, setNumber] = useState('');
+  const [idName, setIdName] = useState('');
   const [detected, setDetected] = useState<IdentityReading | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -55,7 +56,13 @@ export function PassportScanner({ onConfirm }: { onConfirm: (number: string) => 
         await worker.current.setParameters({ tessedit_pageseg_mode: '11' as PSM });
         const first = await worker.current.recognize(canvas);
         if (!alive.current || generation.current !== job) return null;
-        const candidate = readIdentity(first.data.text);
+        const raw = first.data.text;
+        const mrzName = raw.match(/P<[A-Z<]{3}([A-Z]+(?:<[A-Z]+)*)<<([A-Z]+(?:<[A-Z]+)*)/);
+        const printed = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        const surnameAt = printed.findIndex(line => /Surname|Cognome|Name.*Nom/i.test(line));
+        const givenAt = printed.findIndex(line => /Given.name|Vorname|Pr[eé]nom|Prenum/i.test(line));
+        setIdName(mrzName ? `${mrzName[2].replace(/</g, ' ').trim()} ${mrzName[1].replace(/</g, ' ').trim()}` : surnameAt >= 0 && givenAt >= 0 ? `${printed[givenAt + 1] || ''} ${printed[surnameAt + 1] || ''}`.trim() : '');
+        const candidate = readIdentity(raw);
         if (candidate) return candidate;
         if (!alive.current || !worker.current) return null;
         setStatus('Looking for the machine-readable lines…');
@@ -101,7 +108,7 @@ export function PassportScanner({ onConfirm }: { onConfirm: (number: string) => 
     } catch { if (alive.current) setError('This image could not be opened. Try a JPEG or PNG.'); }
   };
   return <div className="passport-scanner">
-    <p>Scan a Swiss ID front, or a passport photo page with both machine-readable lines visible. Images stay in your browser.</p>
+    <p>Show your ID or passport. Images stay in your browser.</p>
     <video ref={video} muted playsInline aria-label="Live identity document camera preview"/>
     <p role="status" aria-live="polite">{status}</p>
     {error && <p className="reception-error" role="alert">{error}</p>}
@@ -109,7 +116,7 @@ export function PassportScanner({ onConfirm }: { onConfirm: (number: string) => 
     <label className="document-upload"><span><Upload size={16}/> Or upload a document image</span><input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; void upload(file); }}/></label>
     {detected && <p className="document-detected">{detected.documentType}{detected.numberChecksum === true ? ' · Number check digit passed' : detected.numberChecksum === false ? ' · Number check digit failed — check the reading' : ' · Manual review required'}</p>}
     <label>Document number — review or correct<input autoComplete="off" value={number} disabled={busy} maxLength={20} onChange={event => { setNumber(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setDetected(null); }}/></label>
-    <button type="button" className="reception-primary" disabled={busy || !number.trim()} onClick={() => onConfirm(number.trim())}>Use this document number</button>
-    <p className="small-note">OCR reads fields; it does not verify authenticity or who holds the document. Only matching fictional guest details can pass this demo.</p>
+    <button type="button" className="reception-primary" disabled={busy || !number.trim()} onClick={() => onConfirm(number.trim(), { number: number.trim(), name: idName })}>Use this document number</button>
+    <p className="small-note">Review the number before continuing.</p>
   </div>;
 }

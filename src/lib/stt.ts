@@ -22,7 +22,7 @@ export async function openLiveMicrophone({ signal, onPartial, onFinal, onReady, 
     secondaryLanguages: language === 'auto' ? AUTO_STT_LANGUAGES.slice(1) : [],
   });
   let closed = false, partial = '', timer: ReturnType<typeof setTimeout>;
-  const idle = inactivityDeadline(() => { cleanup(); if (!signal.aborted) onFinal(''); });
+  const idle = inactivityDeadline(() => {}, 30_000);
   const cleanup = () => { if (closed) return; closed = true; idle.dispose(); clearTimeout(timer); signal.removeEventListener('abort', cleanup); connection.close(); document.documentElement.style.setProperty('--energy', '0'); };
   const error = (message: string) => { if (closed) return; cleanup(); if (!signal.aborted) onError(new Error(message)); };
   const finish = (text: string) => {

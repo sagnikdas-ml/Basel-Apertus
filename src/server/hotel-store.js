@@ -17,6 +17,6 @@ export function createHotelStore(directory, now = Date.now) {
     },
     log(event, fields = {}) { if (folder) appendFileSync(join(folder, 'events.jsonl'), JSON.stringify({ time: new Date(now()).toISOString(), event, ...fields }) + '\n', { mode: 0o600 }); },
     sessionId(token) { return typeof token === 'string' && token ? createHash('sha256').update(token).digest('hex').slice(0, 12) : null; },
-    redact(text) { return String(text).replace(/\b[A-Z]{2}\d{7}\b/gi, '[passport redacted]').replace(/\b\d{4,}\b/g, '[digits redacted]').replace(/(?:keera_sk_|sk_)[\w-]+/g, '[key redacted]').replace(/\b(my name is|i am|i'm|mein name ist|ich bin)\s+[^,.!?]+/gi, '$1 [name redacted]'); },
+    redact(text) { return String(text).replace(/\bAURI[- ]?[A-Z0-9]{4,12}\b/gi, '[booking reference redacted]').replace(/\b[A-Z]{2}\d{7}\b/gi, '[passport redacted]').replace(/\b\d{4,}\b/g, '[digits redacted]').replace(/(?:keera_sk_|sk_)[\w-]+/g, '[key redacted]').replace(/\b(my name is|i am|i'm|mein name ist|ich bin)\s+[^,.!?]+/gi, '$1 [name redacted]'); },
   };
 }

@@ -42,7 +42,7 @@ export class AudioEngine {
     const tick = () => {
       analyser.getFloatTimeDomainData(waveform); analyser.getByteFrequencyData(spectrum);
       const rms = Math.sqrt(waveform.reduce((sum, v) => sum + v * v, 0) / waveform.length);
-      const target = Math.min(1, Math.max(0, (rms - 0.012) * 7));
+      const target = Math.min(0.35, Math.max(0, (rms - 0.012) * 3));
       smooth += (target - smooth) * (target > smooth ? 0.65 : 0.35);
       // Spectral balance distinguishes a rounded vowel from a wide vowel.
       const low = spectrum.slice(2, 12).reduce((a, b) => a + b, 0) / 10;
@@ -50,7 +50,7 @@ export class AudioEngine {
       const round = high / Math.max(1, low) < 0.48;
       const style = document.documentElement.style;
       style.setProperty('--energy', String(smooth));
-      style.setProperty('--viseme', String(smooth < 0.08 ? 0 : smooth < 0.24 ? 1 : round ? 2 : 3));
+      style.setProperty('--viseme', String(smooth < 0.06 ? 0 : 1));
       style.setProperty('--mouth-open', String(smooth));
       style.setProperty('--mouth-width', `${round ? 28 + smooth * 6 : 42 + smooth * 15}px`);
       this.frame = requestAnimationFrame(tick);
@@ -104,13 +104,13 @@ export class AudioEngine {
       if (ended) return;
       analyser.getFloatTimeDomainData(waveform); analyser.getByteFrequencyData(spectrum);
       const rms = Math.sqrt(waveform.reduce((sum, v) => sum + v * v, 0) / waveform.length);
-      const target = Math.min(1, Math.max(0, (rms - 0.008) * 8));
+      const target = Math.min(0.35, Math.max(0, (rms - 0.008) * 3));
       smooth += (target - smooth) * (target > smooth ? 0.7 : 0.4);
       const low = spectrum.slice(2, 12).reduce((a, b) => a + b, 0) / 10;
       const high = spectrum.slice(12, 45).reduce((a, b) => a + b, 0) / 33;
       const style = document.documentElement.style;
       style.setProperty('--energy', String(smooth)); style.setProperty('--mouth-open', String(smooth));
-      style.setProperty('--viseme', String(smooth < 0.08 ? 0 : smooth < 0.24 ? 1 : high / Math.max(1, low) < 0.48 ? 2 : 3));
+      style.setProperty('--viseme', String(smooth < 0.06 ? 0 : 1));
       style.setProperty('--mouth-width', `${high / Math.max(1, low) < 0.48 ? 27 + smooth * 5 : 38 + smooth * 13}px`);
       this.frame = requestAnimationFrame(animate);
     };

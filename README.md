@@ -41,6 +41,55 @@ The preview server was stopped for handoff. At the user's request, the restored
 STT version was not launched or retested before commit; the earlier STT flow had
 been live-tested during development. No new post-restoration test claim is made.
 
+## Nemotron voice authentication demo
+
+```sh
+npm run session:setup  # one-time Python 3.12 environment; requires uv
+npm run session        # API + UI + persistent NVIDIA worker
+```
+
+Open **http://localhost:5173**. Wait for **NVIDIA session authentication ready**;
+first launch downloads NVIDIA model weights. Python dependencies are installed
+in the ignored `.venv-session/` and kept separate from SpeechBrain. Stop any
+existing app on ports 3001/5173 before launching. `npm run dev` still runs the
+original app without Nemotron. No training or pre-enrollment is required.
+
+One microphone capture feeds **ElevenLabs Scribe Realtime** for partial text while
+the guest speaks, and the local **Nemotron-3-Diarization** model for voice auth.
+Auri responds only after the completed transcript has one unambiguous speaker.
+Overlapping speakers or unclear voice attribution request a retry; speech is not
+sent to Apertus in those cases. The mic is paused during inference/TTS, avoiding
+Auri's own speech being enrolled as a guest.
+
+The first time a person requests a demo keycard, complete the existing spoken
+room/surname → passport (or ID scan) → card-suffix flow. A successful verification
+binds the internal NVIDIA channel to the guest ID and name in a **Python NumPy
+index held only in memory**. When that person speaks again, their own conversation
+and authenticated guest context return; a new keycard request uses voice auth
+without repeating the questions. A new voice gets its own verification flow.
+No speaker labels or channel/name index are sent to the UI. Optional manual
+reception forms remain independent; they do not enroll a voice.
+
+The browser sends the same 16-kHz PCM frames to both systems. The backend issues
+a single-use turn token after Nemotron attribution; completed transcripts cannot
+reuse another speaker's turn token. ID scan submissions are pinned to the speaker
+who was asked for the document. Audio is streamed in memory, not saved. The
+existing redacted hotel action audit stays enabled.
+
+The runtime remembers up to eight speaker channels per browser session. Mic
+pause, camera use and ordinary replies preserve its cache. **Start fresh** clears
+that browser's voice state. Restarting `npm run session` clears all NVIDIA caches,
+NumPy name mappings and authenticated sessions. This is a Nemotron-based demo,
+not calibrated biometric verification or replay protection.
+
+Checks: `npm test`, `npm run test:session`, `npm run build`. The automated demo
+integration substitutes model output to test guest binding, speaker isolation,
+repeat keycards, third-user verification, scan ownership and reset. The actual model was loaded on macOS/CPU, exercised with the repository's audio
+clips, and processed NVIDIA's 97.6-second reference audio with seven active
+channels (correctly rejected as a mixed turn). One imitation clip was assigned
+the original speaker's channel, so these checks do not establish reliable
+identity separation. Test the presenters' live voices before relying on the demo.
+
 ## Conversation
 
 - Voice starts automatically when services are configured. Allow microphone
@@ -283,3 +332,87 @@ All Hack Apertus projects are open-sourced. Please check our Terms & Conditions 
 ### Contact
 
 💬 In case you have questions, join the conversation on Discord. Alternatively, send an email to “hello@hackapertus.ch”.
+
+## Updated reception demo
+
+In `npm run session`, check-in starts with a passport/Swiss ID scan, then asks for
+the full name. A mismatch (or missing OCR name) requests spelling; the supplied
+name becomes the guest's name. The backend allocates an available demo room and
+binds the voice to that guest in the runtime NumPy index. New demo guest records
+and scanned document numbers are runtime-only.
+
+Lost-key and checkout requests first use the current Nemotron voice result. An
+unrecognized voice enters the backup room/name and document flow. Existing CSV
+guests also use the card-suffix step; new ID-first check-ins need no payment-card
+suffix. Checkout marks the guest checked out, releases the room for assignment,
+and removes the authenticated NumPy binding. Reception buttons request a spoken
+turn first, so they do not silently reuse the previous person's authentication.
+
+Automatic microphone inactivity shutdown is disabled; use Stop explicitly.
+
+## Prompt robustness
+
+Task prompts include adversarial examples, untrusted speech/OCR boundaries,
+negation, quotation, repetition, cancellation, task changes, name corrections,
+third-party requests and information-only questions. Backend guards preserve
+verification progress and prevent common bypasses; prompts never authorize
+room actions. Unconfigured checkout times are referred to staff; optionally
+set `HOTEL_CHECKOUT_TIME` to a confirmed time.
+
+`node scripts/evaluate-prompts.mjs` runs four synthetic probes against configured
+Apertus (uses provider credits). Inspect replies manually: these probes and
+regression tests improve coverage but do not establish jailbreak immunity.
+
+New speakers are greeted by name before choosing a reception task. The UI only
+shows the current established name, clearing it at the start of new speech.
+Names collected at introduction are provisional NumPy labels, not completed
+check-in authentication. Mouth animation uses subtle closed/slightly-open poses.
+
+## Booking references
+
+Every synthetic CSV row has a unique `booking_reference` (`AURI-0001`, etc.).
+New demo bookings generate their own reference and announce it on completion.
+An existing reserved reference can be supplied during check-in and is validated
+against the document. Backup lost-key/checkout verification accepts a booking
+reference plus surname instead of room plus surname, followed by the usual
+document check. A reference by itself never authenticates a guest. References
+are redacted in conversational logs.
+
+## Support tickets and booking cancellation
+
+Requests outside the four room tasks create a ticket draft from the STT text.
+IDs are unique random integers in 1–9999; drafts are read back for confirmation,
+corrections replace the recorded request, and confirmation opens the ticket.
+Tickets are saved privately in `.local/auri/support-tickets.json` (or the configured
+`AURI_DATA_DIR`). This is local recording, not delivery to a staff system. After
+confirmation or a completed room action, Auri asks whether the guest is happy;
+a positive response ends with goodbye and stops listening.
+
+Booking cancellation asks for the booking reference, booking name, document
+number and explicit confirmation. Only a matching reserved booking is cancelled;
+an occupied stay uses checkout. Failed cancellation verification offers a ticket.
+
+While listening, streaming Nemotron output now updates the current-name display
+before STT commits a transcript. A changed unknown speaker clears the old name;
+that speaker gets their own name/task/identity flow. Mixed-speaker completed
+turns are rejected. Automatic interruption while Auri's TTS is playing remains
+unsupported: use the mic button to interrupt playback.
+
+## Consent, topic scope and fictional hotel facts
+
+Auri answers hotel/Basel/Switzerland questions without opening tickets. Other
+topics are declined. A problem first gets “Do you want to report a problem?”;
+only explicit agreement allocates a ticket ID and saves a draft. Read-back
+confirmation is still required before that draft becomes open. Declining saves
+no ticket.
+
+`src/server/hotel-profile.js` contains clearly fictional demo facts: checkout
+11:00, check-in 15:00, breakfast 06:30–10:00, dining, Wi-Fi, facilities and
+policies. These are sent on every Apertus conversation request, not trained
+into model weights. Custom HOTEL_CONTEXT overrides conflicting demo facts.
+
+Nemotron turns now require average exclusive-speaker confidence >=0.80 and
+margin >=0.35, in addition to duration/overlap gates. Uncertain turns do not
+inherit authenticated guest state. An introduction inconsistent with the
+authenticated guest creates an unverified context. These are uncalibrated demo
+gates: a confident same-channel assignment for two people remains possible.

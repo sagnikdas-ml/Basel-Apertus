@@ -1,9 +1,9 @@
 import { motion } from 'framer-motion';
 import type { Mood } from '../lib/useConcierge';
 
-export function HumanAvatar({ mood, onWave }: { mood: Mood; onWave: () => void }) {
-  const tilt = mood === 'confused' ? -3 : mood === 'listening' ? 2 : mood === 'thinking' ? -2 : 0;
-  return <div className={`human-scene mood-${mood}`}>
+export function HumanAvatar({ mood, expression = 'warm', onWave }: { mood: Mood; expression?: 'warm' | 'concerned'; onWave: () => void }) {
+  const tilt = expression === 'concerned' ? -3 : mood === 'listening' ? 2 : mood === 'thinking' ? 1 : 0;
+  return <div className={`human-scene mood-${mood} expression-${expression}`}>
     <div className="orbital orbital-one"/><div className="orbital orbital-two"/>
     <div className="avatar-shadow"/>
     <motion.div className="memoji-float" animate={{ y: [0, -5, 0] }} transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}>

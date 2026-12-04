@@ -7,7 +7,10 @@
     "dev": "concurrently -k -n api,web \"node --watch src/server/index.js\" \"vite --host 0.0.0.0\"",
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production node src/server/index.js",
-    "test": "node --test src/server/*.test.js src/lib/*.test.js"
+    "test": "node --test src/server/*.test.js src/lib/*.test.js",
+    "session": "node scripts/session.mjs",
+    "session:setup": "node scripts/session-setup.mjs",
+    "test:session": ".venv-session/bin/python -m unittest discover -s src/session -p \"test_*.py\""
   },
   "dependencies": {
     "@elevenlabs/client": "^1.39.0",
