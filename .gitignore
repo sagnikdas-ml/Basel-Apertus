@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Auri local environment and build artifacts
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local hotel audit and demo operational state
+.local/
+
+# Application source (the template ignores Python lib/ directories).
+!src/lib/
+!src/lib/**

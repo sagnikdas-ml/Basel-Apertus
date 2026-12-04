@@ -1,3 +1,167 @@
+# Hotel Auri Basel — AI concierge
+
+React, TypeScript, Vite, Tailwind CSS and Framer Motion, with an animated 3D human
+avatar and a warm female voice. Voice architecture:
+
+**Microphone → ElevenLabs Scribe Realtime STT → Apertus 1.5 on Keera → ElevenLabs Flash TTS.**
+
+The direct-Apertus audio experiment has been removed from the app. ElevenLabs
+handles both speech recognition and synthesis; Apertus receives conversation text.
+
+## Run
+
+Requires Node.js 24+ and npm. From this repository:
+
+```sh
+npm ci
+npm run dev
+```
+
+Open **http://localhost:5173**. The API runs on loopback port 3001. Your existing
+local `.env` is already configured and is ignored by Git. On a fresh checkout:
+
+```sh
+cp .env.example .env
+# Fill in LLM_API_KEY, LLM_BASE_URL, LLM_NAME and ELEVENLABS_API_KEY.
+npm ci
+npm run dev
+```
+
+Keep `.env` private. Never overwrite an existing configured environment with the
+example file. The server loads it through `dotenv/config`. API keys never use a
+`VITE_` prefix or reach browser code. Restart the API after environment/CSV edits.
+
+```sh
+npm test       # Automated proxy, audio, verification and persistence checks
+npm run build  # TypeScript + production build
+npm start      # Serve production build and API at http://127.0.0.1:3001
+```
+
+The preview server was stopped for handoff. At the user's request, the restored
+STT version was not launched or retested before commit; the earlier STT flow had
+been live-tested during development. No new post-restoration test claim is made.
+
+## Conversation
+
+- Voice starts automatically when services are configured. Allow microphone
+  access; browser autoplay policy may require one initial mic tap.
+- Auri welcomes the guest to **Hotel Auri Basel**, shows live partial transcripts,
+  and sends a turn after a two-second pause.
+- The microphone closes before inference/playback and reopens after the reply.
+  Replies are short and crisp. No button is needed between turns.
+- After 30 seconds without speech, STT and the microphone shut down. Tap to resume.
+- Tap the microphone during a reply to interrupt; the square ends the session.
+  The keyboard opens text input; the speaker mutes voice output.
+- History holds up to 20 messages in tab memory. Start fresh clears the current
+  conversation and remembered authentication.
+
+## Languages and Basel guidance
+
+Automatic recognition uses English with German, French and Italian secondary
+languages to reduce spurious detection on names and digits. Explicit selection
+narrows recognition to that language. The shared EU/Swiss policy also governs
+Apertus and TTS. Unsupported scripts and explicit out-of-policy language requests
+are rejected before verification or synthesis.
+
+Swiss German uses German recognition and clear Swiss Standard German speech.
+Romansh is not native to the configured speech models and uses a German fallback.
+EU languages unsupported by Flash use English voice output. Reception prompts
+are available in English, German, French and Italian. Language hints reduce
+misclassification; they do not guarantee flawless recognition of short speech.
+See [ElevenLabs language options](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/language-options)
+and [voice language support](https://elevenlabs.io/docs/help-center/other/what-languages-do-you-support).
+
+Auri stays within reception, the guest's stay and local Basel guidance. Established
+sights include the Old Town, Minster/Pfalz, Marktplatz and the Rhine. Current hours,
+prices, schedules and availability require confirmation; no live search is connected.
+Grounding: [Basel Tourism](https://www.basel.com/en/places-of-interest).
+
+## Verification and demo keycards
+
+Say **“I forgot my keycard at home.”** The flow is strictly staged:
+
+1. Room number and last name must match one eligible guest. A mismatch immediately
+   denies a keycard and stops verification.
+2. Only then is the passport requested. An incorrect passport stops immediately.
+3. Only then are the last four card digits requested. A final match authenticates
+   a demo keycard and offers a downloadable receipt; otherwise no card is authorized.
+
+Speak letters/digits separately if helpful. “Cancel” stops verification. Optional
+reception forms follow the same stages. Apertus asks the approved next question;
+the proxy alone compares records and authorizes actions. Model confidence and a
+guest claiming to be verified cannot authorize a card. Stage tickets/action proofs
+expire after two minutes and are single-use.
+
+`src/server/data/demo-guests.csv` contains 60 fictional guests, rooms, random
+passport-like identifiers (two letters and seven digits), card suffixes with
+leading zeros, stay dates and status. Every row is marked `synthetic=true`.
+Checked-in rows can test lockouts; reserved rows can test check-in. The file is
+server-only, denied by Vite and absent from frontend assets.
+
+The guest database never goes to Apertus. Private verification answers are compared
+locally, redacted from saved browser history and omitted from audit transcripts.
+Speech is processed by ElevenLabs. Check-in/out and keycard issuance are simulated;
+no physical door, encoder, booking platform or payment system is connected.
+Static knowledge matching is not production identity assurance.
+
+## Guest memory and logs
+
+After verification, trusted model context includes first name, current stay status
+and observed operational times. A changed identity/room resets verification. Repeat
+keycard requests ask what happened to the previous card, distinguishing a card
+issued within two minutes as “just now.” A lost/broken card requires fresh staged
+verification; a spare for another person is denied or referred to staff. Checked-out
+guests cannot receive replacements. Memory is separate from permission to issue cards.
+
+- `.local/auri/events.jsonl`: UTC timestamps, durations, redacted conversation events,
+  verification outcomes, check-in/out, keycard issue times and repeat requests.
+- `.local/auri/hotel-state.json`: persistent demo status, observed check-in/out times,
+  last keycard issue time and issue count by synthetic guest ID.
+
+Both files are private on disk, Git-ignored and blocked from Vite. No API keys,
+raw audio, passport numbers or card suffixes are logged. Private-session user turns
+are omitted. CSV dates are distinguished from newly observed timestamps. Operational
+history survives restart; active conversation/authentication tokens remain in memory,
+expire after 24 hours and are lost on reload/restart/Start fresh.
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `LLM_NAME` | `apertus-v1-5-8b` |
+| `LLM_BASE_URL` | `https://gateway.keera.ch/api/v1` |
+| `LLM_API_KEY` | Server-only Keera credential |
+| `ELEVENLABS_API_KEY` | ElevenLabs credential with STT and TTS access |
+| `ELEVENLABS_REALTIME_MODEL` | `scribe_v2_realtime` |
+| `ELEVENLABS_VOICE_ID` | Jessica: `cgSgspJ2msm6clMCkdW9` |
+| `ELEVENLABS_TTS_MODEL` | `eleven_flash_v2_5` |
+| `HOTEL_NAME` | Server hotel name, default Hotel Auri Basel |
+| `HOTEL_CONTEXT` | Optional verified hotel facts |
+| `AURI_DATA_DIR` | Local audit/state folder, default `.local/auri` |
+| `APP_ORIGIN` | Optional exact HTTPS reverse-proxy origin |
+| `PORT` | API port, default 3001; change Vite proxy if changed |
+
+On a fresh ElevenLabs account, `npx -y @elevenlabs/cli@latest onboard init` can
+configure the server credential. The browser uses short-lived single-use STT tokens;
+permanent credentials stay on the local API proxy.
+
+## Deployment and visuals
+
+The proxy binds to loopback and uses small local files, with no database or guest
+account system. A separate Android tablet needs an HTTPS reverse proxy because
+microphone APIs require HTTPS except on localhost. Set `APP_ORIGIN` to the exact
+HTTPS address. Do not publicly expose a credit-using unauthenticated prototype.
+Upstream requests time out after 20 seconds; paid requests are not silently retried.
+
+A generated 3D human sprite atlas supplies expressions, blinking and mouth poses;
+Framer Motion adds breathing and head tilts. Web Audio analyses audible TTS to
+select mouth opening/shape. This is audio-reactive lip sync, not phoneme alignment.
+Artwork and its prompt are in `public/avatars/`. Physical microphone behavior,
+Android performance and sustained 60 FPS require device QA; browser-control
+infrastructure was unavailable during development.
+
+---
+
 # Hack Apertus Basel — Challenge Partner: Helbling
 
 `team name`
