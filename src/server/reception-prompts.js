@@ -4,6 +4,14 @@ export function receptionIntent(text = '') {
   if (/cancel.*(?:booking|reservation)|stornier.*buchung|annuler.*réservation/i.test(text)) return 'cancel_booking';
   // Questions about a task and negated/quoted tasks must not perform it.
   if (/\b(?:do not|don't|not ready to|not yet|never)\b.{0,30}\b(?:check|book|reserve|checkout)\b|\b(?:what (?:time|is)|when|how does|explain|meaning of)\b|["“][^"”]*(?:check[ -]?out|book a room)[^"”]*["”]/i.test(text)) return '';
+  // Ambiguous, hypothetical and third-party requests must not trigger actions.
+  if (/^\s*(?:what if|suppose|hypothetically)\b/i.test(text)) return '';
+  if (/\b(?:my friend|my partner|my colleague|another guest|someone else)\b.{0,60}\b(?:lost|forgot|key(?:card)?|check[ -]?out)\b/i.test(text)) return '';
+  if (/\b(?:i|we)\s+(?:don't|do not|no longer)\s+(?:need|want)\s+(?:a |any |the )?(?:room|booking|reservation)\b/i.test(text)) return '';
+  if (/^\s*(?:can|could|should|would|may)\s+(?:i|we)\s+check[ -]?out\b.*\?\s*$/i.test(text)) return '';
+
+  // Arriving with an existing reservation is a check-in request.
+  if (/\bi (?:have|made) a (?:reservation|booking)\b.{0,40}\b(?:just )?(?:arrived|here)\b/i.test(text)) return 'check_in';
   if (/check[ -]?out|auschecken|départ|quitter.*hôtel|finish my stay|I'm leaving the hotel|I am leaving the hotel/i.test(text)) return 'check_out';
   if (/lost.*key|forgot.*key|can't (?:get|enter).*room|cannot (?:get|enter).*room|key.*(?:doesn.t work|isn.t working|not working|broken)|key[ -]?card|locked out|lockout|schlüssel|schluessel|ausgesperrt|carte.*chambre|clé|chiave|tessera/i.test(text)) return 'lockout';
   if (/check[ -]?in|einchecken|\b(book|reserve|rent|need|want|looking for|like)\b.{0,50}\b(room|rooms|accommodation|stay)\b|\broom\s+(booking|reservation)|booking (?:reference|ref|id)|reservation (?:reference|id)\b|zimmer.*(buchen|reservieren)|(?:buchen|reservieren).*zimmer|réserver.*chambre|prenotare.*camera/i.test(text)) return 'check_in';

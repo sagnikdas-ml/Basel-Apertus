@@ -232,19 +232,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       const empathize = requestedAction === 'lockout' && voiceContext && !voiceContext.lostConcernAcknowledged;
       if (empathize) voiceContext.lostConcernAcknowledged = true;
       if (voiceContext && reception.completed) { voiceContext.service = { stage: 'happy' }; text += ' Are you happy with that?'; }
-      if (reception.question) {
-        // Apertus asks the next question; it receives no guest identifiers or records.
-        // The exact approved question is the fallback if generation deviates.
-        const generated = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
-          method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: env.LLM_NAME, messages: [
-            { role: 'system', content: `${INTERACTION_SYSTEM_PROMPT}\n${receptionTaskPrompt(reception.action || receptionIntent(messages.at(-1).content))}\nYou are Auri, a friendly hotel receptionist conducting a private guest verification. Ask exactly the approved question, verbatim, with no greeting, answer, extra details or claims of verification. ${languageInstruction(language)}` },
-            { role: 'user', content: `Approved question: ${reception.question}` },
-          ], temperature: 0, max_tokens: 70, stream: false }),
-        });
-        const candidate = generated.choices?.[0]?.message?.content?.trim();
-        text = candidate === reception.question ? candidate : reception.question;
-      }
+      if (reception.question) text = reception.question;
       if (empathize) text = `I'm sorry that happened. I'll help you get a replacement. ${text}`;
       if (reception.completed && voiceContext) voiceContext.lostConcernAcknowledged = false;
       store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
