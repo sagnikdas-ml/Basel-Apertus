@@ -1,0 +1,11 @@
+{
+  "id": "ca865ef7cec94441bea871f7749a486c",
+  "name": "Alex Miller",
+  "room": "204",
+  "status": "reserved",
+  "key_version": 0,
+  "expires_at": 1797013528.7008755,
+  "salt": "4cdd438705c34314589a249f03704542",
+  "code_hash": "cb5a5b9c6c314a2f336af455740dd9f4eadaddc2076b6c61d661be1cc8dd33ac",
+  "voice": null
+}
