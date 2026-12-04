@@ -76,11 +76,26 @@ export function useConcierge() {
     if (!response.body) throw new Error('Speech streaming is unavailable.');
     setMood('speaking'); await engine.current.playPCM(response.body, signal);
   };
+  // Give speaker output a short acoustic settling period.
+  // Abort immediately if the guest manually interrupts.
+  const settleEcho = async (signal: AbortSignal) => {
+    if (mutedRef.current || signal.aborted) return;
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = window.setTimeout(done, 220);
+      signal.addEventListener('abort', done, { once: true });
+    });
+  };
+
   const finishTurn = async (signal: AbortSignal, goodbye = false) => {
     if (signal.aborted) return;
     setMood(goodbye ? 'goodbye' : 'happy');
     if (goodbye) { continuous.current = false; setActive(false); }
-    if (continuous.current) await listenRef.current();
+    if (continuous.current) { await settleEcho(signal); if (!signal.aborted && continuous.current) await listenRef.current(); }
   };
   const respond = async (text: string, signal: AbortSignal, voiceTurnToken = '', scanContextToken = '', documentData?: { number: string; name: string }) => {
     if (sessionMode.current && !scanContextToken) { setPersonName(''); history.current = []; conversationToken.current = ''; receptionReceipt.current = ''; verifying.current = false; setReceptionState(null); }
@@ -150,7 +165,7 @@ export function useConcierge() {
               if (signal.aborted) return;
               cancel(); const welcomeSignal = controller.current.signal;
               setCaption(hotelGreeting(language)); setMood('thinking');
-              try { await speak(hotelGreeting(language), welcomeSignal); if (!welcomeSignal.aborted && continuous.current) await listenRef.current(); }
+              try { await speak(hotelGreeting(language), welcomeSignal); await settleEcho(welcomeSignal); if (!welcomeSignal.aborted && continuous.current) await listenRef.current(); }
               catch (err) { fail(err, welcomeSignal); }
             })().catch(err => fail(err, signal));
             return;
@@ -187,7 +202,7 @@ export function useConcierge() {
       await engine.current.unlock();
       if (!greeted.current && !history.current.length) {
         greeted.current = true; welcomeDelivered.current = true; setCaption(hotelGreeting(language)); setMood('thinking');
-        await speak(hotelGreeting(language), signal); if (signal.aborted) return;
+        await speak(hotelGreeting(language), signal); await settleEcho(signal); if (signal.aborted) return;
       }
       await listenRef.current();
     } catch (err) { fail(err, signal); }
