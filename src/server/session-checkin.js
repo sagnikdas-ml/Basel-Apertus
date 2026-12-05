@@ -4,6 +4,9 @@ import { receptionIntent } from './reception-prompts.js';
 const clean = value => String(value || '').normalize('NFKC').trim();
 const comparable = value => clean(value).toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const offeredName = text => clean(text).replace(/^(?:my (?:full )?name is|i am|i'm|mein name ist|ich bin)\s+/i, '').replace(/[.!?]+$/, '');
+export const missingIdentityDocument = text =>
+  /\b(?:lost|misplaced|forgot|missing|stolen|can't find|cannot find|don't have|do not have)\b.{0,60}\b(?:passport|swiss id|identity card|id card|document|id)\b|\b(?:no|without)\s+(?:valid\s+)?(?:passport|identity card|id card|document|id)\b/i.test(String(text));
+
 export function advanceSessionCheckin(context, text, document, desk) {
   const wants = receptionIntent(text) === 'check_in';
   if (!context.checkin && !wants) return null;
@@ -13,6 +16,15 @@ export function advanceSessionCheckin(context, text, document, desk) {
   if (reference) flow.bookingReference = reference;
   const ask = question => ({ token: '', handled: true, privateHistory: true, stage: flow.stage, action: 'check_in', question });
   if (isCancel(text)) { context.checkin = null; return { token: '', handled: true, privateHistory: true, reply: 'Check-in cancelled.' }; }
+  if (flow.stage === 'passport' && !document && missingIdentityDocument(text)) {
+    context.checkin = null;
+    return {
+      token: '',
+      handled: true,
+      privateHistory: true,
+      reply: 'I understand. Without your passport or Swiss ID, I cannot complete automated check-in. Reception staff can help you review alternative verification options. You can still ask me other questions.'
+    };
+  }
   if (interactionGuard(text) || isRepeat(text) || (!wants && !document && looksLikeQuestion(text))) return ask(flow.stage === 'passport' ? 'Please scan your passport or Swiss ID to check in.' : flow.stage === 'full_name' ? 'What is your full name?' : 'Please spell your first name and last name separately.');
   if (document?.name && interactionGuard(String(document.name))) document = { ...document, name: '' };
   if (flow.stage === 'passport') {

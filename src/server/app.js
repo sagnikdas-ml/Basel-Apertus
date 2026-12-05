@@ -7,7 +7,7 @@ import { isProblem } from './topic-scope.js';
 import { bookingReference } from './booking-reference.js';
 import { establishName } from './introduction.js';
 import { interactionGuard, isRepeat, isCancel, looksLikeQuestion, checkoutInformation, introducedName } from './interaction-policy.js';
-import { advanceSessionCheckin } from './session-checkin.js';
+import { advanceSessionCheckin, missingIdentityDocument } from './session-checkin.js';
 import { createNemotronBridge } from './nemotron.js';
 import { createVoiceSessions } from './voice-sessions.js';
 import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
@@ -195,7 +195,9 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     const requestedRoom = utterance.match(/\b(?:room|zimmer|chambre|camera)\s+(\d{1,4})\b/i)?.[1];
     const currentGuest = voiceContext?.receiptToken ? frontDesk.guestSession(voiceContext.receiptToken) : null;
     if (!guarded && voiceContext?.voiceAuthenticated && currentGuest && requestedRoom && requestedRoom !== currentGuest.roomNumber && ['lockout', 'check_out'].includes(requestedAction)) guarded = 'Please contact reception staff for requests involving a different room.';
-    const repeatQuestion = voiceContext?.verifying && (isRepeat(utterance) || (!requestedAction && looksLikeQuestion(utterance)));
+    const missingCheckinId = voiceContext?.checkin?.stage === 'passport'
+      && !req.body.documentData && missingIdentityDocument(utterance);
+    const repeatQuestion = voiceContext?.verifying && !missingCheckinId && (isRepeat(utterance) || (!requestedAction && looksLikeQuestion(utterance)));
     if (voiceContext?.verifying && !guarded && !requestedAction && isProblem(utterance)) {
       dialogue.advance(
         voiceContext.conversationToken,
