@@ -1,14 +1,16 @@
 import { HOTEL_NAME } from '../shared/hotel.ts';
+import { switchConsent } from '../shared/dialogue.ts';
 import { createHotelStore } from './hotel-store.js';
 import { isAllowedLanguage, spokenLanguage, languageInstruction, transcriptAllowed } from '../shared/languages.ts';
 import express from 'express';
 import { activeFlow, flowControl, flowPrompt, flowExplanation, taskLabel, currentTask } from './flow-policy.js';
-import { createEmailOtp } from './email-otp.js';
+import { createEmailOtp, createCheckinCodes } from './email-otp.js';
 import { createSupportDesk } from './support-desk.js';
 import { isProblem } from './topic-scope.js';
 import { bookingReference } from './booking-reference.js';
 import { establishName } from './introduction.js';
-import { interactionGuard, checkoutInformation, introducedName } from './interaction-policy.js';
+import { interactionGuard, checkoutInformation, introducedName, isCancel } from './interaction-policy.js';
+import { spokenEmail, spokenForm } from './spoken-email.js';
 import { advanceSessionCheckin } from './session-checkin.js';
 import { createNemotronBridge } from './nemotron.js';
 import { createVoiceSessions } from './voice-sessions.js';
@@ -16,22 +18,24 @@ import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
 import { completionTokens } from './stream.js';
 import { receptionIntent, receptionTaskPrompt, INTERACTION_SYSTEM_PROMPT } from './reception-prompts.js';
 import { conciergePrompt } from './concierge-prompt.js';
+import { roomDirectionAnswer } from './room-layout.js';
+import { authModeChoice, AUTH_MODE_QUESTION } from './auth-mode.js';
 import { createFrontDesk } from './front-desk.js';
 import { createReceptionDialogue } from './reception-dialogue.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export function createApp(env = process.env, request = fetch, voiceClient, nemotronBridge) {
+export async function createApp(env = process.env, request = fetch, voiceClient, nemotronBridge) {
   const eleven = voiceClient || new ElevenLabsClient({ apiKey: env.ELEVENLABS_API_KEY || 'not-configured' });
   const app = express();
-  const store = createHotelStore(env.AURI_DATA_DIR);
+  const store = await createHotelStore(env.AURI_DATA_DIR);
   const hotelName = env.HOTEL_NAME || HOTEL_NAME;
   const modelChoices = [
-    { value: 'default', label: /8b/i.test(env.LLM_NAME || '') ? 'Apertus 8B (default)' : 'Configured default', name: env.LLM_NAME || '' },
-    { value: '70b', label: 'Apertus 70B', name: env.LLM_70B_NAME || 'apertus-v1-5-70b' },
+    { value: 'default', label: /8b/i.test(env.LLM_NAME || '') ? 'Apertus 8B' : 'Configured default', name: env.LLM_NAME || '' },
+    { value: '70b', label: 'Apertus 70B (default)', name: env.LLM_70B_NAME || 'apertus-v1-5-70b' },
   ];
   const otpRequired = env.OTP_REQUIRED === '1';
-  const frontDesk = createFrontDesk(undefined, Date.now, store, { requireOtp: otpRequired });
+  const frontDesk = await createFrontDesk(undefined, Date.now, store, { requireOtp: otpRequired, codes: createCheckinCodes(env, request) });
   const dialogue = createReceptionDialogue(frontDesk, Date.now, store);
   const supportDesk = createSupportDesk(env.AURI_DATA_DIR);
   const sessionMode = env.AURI_SESSION_MODE === '1';
@@ -42,23 +46,27 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     isCurrent: context => !!voiceSessions?.isCurrent(context),
     cancelProof: token => frontDesk.revoke(token),
     completeAction: async (context, action, guestId, proof) => {
-      const result = proof ? frontDesk.completeAfterOtp(proof, action, guestId) : frontDesk.voiceActionAfterOtp(context.receiptToken, action, guestId);
+      const result = await (proof ? frontDesk.completeAfterOtp(proof, action, guestId) : frontDesk.voiceActionAfterOtp(context.receiptToken, action, guestId));
       if (!result.body.completed) throw Object.assign(new Error(result.body.error || 'The request is no longer eligible.'), { status: 409 });
       const guest = frontDesk.guestSession(result.body.receiptToken);
       await voiceSessions.bind(context, guest?.status === 'checked_out' ? null : guest);
       context.receiptToken = result.body.receiptToken; context.conversationToken = ''; context.verifying = false; context.stage = null;
-      context.voiceAuthenticated = guest?.status !== 'checked_out'; context.service = { stage: 'happy' }; context.otp = null; context.pendingPrompt = null; context.activeAction = null;
+      context.voiceAuthenticated = guest?.status !== 'checked_out'; context.service = { stage: 'happy' }; context.otp = null; context.pendingPrompt = null; context.activeAction = null; context.authChoice = null; context.authMethod = null;
       const text = action === 'check_out' ? 'Email verified. You are checked out and your room is free. Are you happy with that?' : `Email verified. Your replacement keycard for room ${result.body.keycard.roomNumber} is ready. Are you happy with that?`;
       context.history = [...context.history, { role: 'assistant', content: text }].slice(-20);
       return { text, state: { task: null, displayName: context.claimedName || '', verifying: false, conversationToken: '', receiptToken: context.receiptToken, serviceContextToken: context.key, expression: 'warm', completed: result.body, history: context.history } };
     },
   }, request);
-  function clearPending(context) {
-    dialogue.advance(context.conversationToken, '', 'auto', '', true);
+  async function clearPending(context) {
+    await dialogue.advance(context.conversationToken, '', 'auto', '', true);
     emailOtp.cancelContext(context);
-    if (context.service?.stage === 'confirm-ticket') supportDesk.advance(context, 'cancel', '', frontDesk);
-    Object.assign(context, { checkin: null, switchOffer: null, otp: null, scanToken: '', pendingPrompt: null, pendingTask: null, pendingTaskText: '', pendingNeed: '', awaitingName: false, conversationToken: '', verifying: false, stage: null, activeAction: null, service: null });
+    if (context.service?.stage === 'confirm-ticket') await supportDesk.advance(context, 'cancel', '', frontDesk);
+    Object.assign(context, { checkin: null, authChoice: null, authMethod: null, switchOffer: null, otp: null, scanToken: '', pendingPrompt: null, pendingTask: null, pendingTaskText: '', pendingNeed: '', awaitingName: false, conversationToken: '', verifying: false, stage: null, activeAction: null, service: null });
   }
+  app.locals.hotelStore = store;
+  app.locals.closeHotelStore = () => store.close();
+  const listen = app.listen.bind(app);
+  app.listen = (...args) => { const server = listen(...args); server.once('close', () => store.close()); return server; };
   app.locals.closeVoiceSession = () => nemotron?.close?.();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -93,10 +101,18 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     next();
   });
   const missing = () => ['LLM_NAME', 'LLM_BASE_URL', 'LLM_API_KEY', 'ELEVENLABS_API_KEY'].filter(key => !env[key]);
+  app.get('/api/rooms', async (req,res) => {
+    const floor = req.query.floor === undefined ? undefined : Number(req.query.floor);
+    if (floor !== undefined && (!Number.isInteger(floor) || floor < 0)) return res.status(400).json({error:'Floor must be a non-negative integer.'});
+    if (req.query.available !== undefined && !['true','false'].includes(req.query.available)) return res.status(400).json({error:'Available must be true or false.'});
+    if(req.query.roomClass !== undefined && !['standard','deluxe','suite'].includes(req.query.roomClass)) return res.status(400).json({error:'Choose standard, deluxe or suite.'});
+    const rooms = await store.rooms({floor,roomClass:req.query.roomClass,available:req.query.available===undefined?undefined:req.query.available==='true'});
+    res.json({rooms,availableCount:rooms.filter(room=>room.available).length});
+  });
   app.get('/api/models', (_req, res) => res.json({ models: modelChoices }));
   app.get('/api/health', (_req, res) => res.json({ ready: !missing().length && (!sessionMode || nemotron.ready), missing: missing(), hotelName, sessionMode, otpRequired, emailConfigured: !!env.BREVO_API_KEY && !!env.BREVO_SENDER_EMAIL, sessionError: nemotron?.error || '' }));
   app.use('/api/session', (_req, res, next) => {
-    if (!voiceSessions) return res.status(404).json({ error: 'Start the demo with npm run session.' });
+    if (!voiceSessions) return res.status(404).json({ error: 'Start the voice session with npm run session.' });
     if (!nemotron.ready) return res.status(503).json({ error: nemotron.error || 'NVIDIA voice model is loading. Please wait.' });
     next();
   });
@@ -130,7 +146,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
   };
   async function upstream(req, res, url, options, consume) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), req.body?.model === '70b' ? 60000 : 20000);
+    const timer = setTimeout(() => controller.abort(), (req.body?.model || '70b') === '70b' ? 60000 : 20000);
     const cancel = () => { if (!res.writableEnded) controller.abort(); };
     res.on('close', cancel);
     try {
@@ -166,7 +182,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
   });
   app.post('/api/otp/verify', async (req, res) => res.json(await emailOtp.verify(req.body.id, req.body.code)));
   app.post('/api/otp/resend', async (req, res) => res.json(await emailOtp.resend(req.body.id, (context, proof) => proof ? frontDesk.guestForProof(proof) : frontDesk.guestSession(context.receiptToken))));
-  app.post('/api/otp/cancel', (req, res) => { const context = emailOtp.cancel(req.body.id); if (context) clearPending(context); res.json({ ok: true }); });
+  app.post('/api/otp/cancel', async (req, res) => { const context = emailOtp.cancel(req.body.id); if (context) await clearPending(context); res.json({ ok: true }); });
   app.post('/api/realtime-token', requireConfig(['ELEVENLABS_API_KEY']), async (_req, res) => {
     const data = await voiceRequest(res, options => eleven.tokens.singleUse.create('realtime_scribe', {}, options));
     res.json({ token: data.token, model: env.ELEVENLABS_REALTIME_MODEL || 'scribe_v2_realtime' });
@@ -181,14 +197,14 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     const result = frontDesk.verify(req.body, req.socket.remoteAddress);
     res.status(result.status).json(result.body);
   });
-  app.post('/api/front-desk/complete', (req, res) => {
-    const result = frontDesk.complete(req.body);
+  app.post('/api/front-desk/complete', async (req, res) => {
+    const result = await frontDesk.complete(req.body);
     res.status(result.status).json(result.body);
   });
   app.post(['/api/chat', '/api/chat/stream'], requireConfig(['LLM_NAME', 'LLM_BASE_URL', 'LLM_API_KEY']), async (req, res) => {
     let { messages } = req.body;
     const { language } = req.body;
-    const selected = modelChoices.find(choice => choice.value === (req.body.model || 'default'));
+    const selected = modelChoices.find(choice => choice.value === (req.body.model || '70b'));
     if (!selected) return res.status(400).json({ error: 'Choose the configured default or 70B model.' });
     const model = selected.name;
     const streaming = req.path.endsWith('/stream');
@@ -209,6 +225,30 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       req.body.receiptToken = voiceContext.receiptToken;
       messages = [...voiceContext.history, messages.at(-1)].slice(-20);
     }
+    // Captures the missing booking email by voice, reads it back, saves it and then sends the checkout code.
+    // Returns null when the guest starts another task, so normal routing takes over.
+    const captureCheckoutEmail = async (context, text, requested) => {
+      const capture = context.emailCapture;
+      const base = { token: context.conversationToken || '', receiptToken: context.receiptToken, handled: true, privateHistory: true, action: capture.action, stage: 'email' };
+      if (isCancel(text)) { context.emailCapture = null; return { ...base, stage: null, reply: 'Of course. Your request is cancelled; no code was sent.' }; }
+      if (requested && requested !== capture.action) { context.emailCapture = null; return null; }
+      if (capture.pendingEmail) {
+        const answer = switchConsent(text);
+        if (answer === 'yes') {
+          const saved = await frontDesk.saveGuestEmail(context.receiptToken, capture.pendingEmail);
+          if (!saved) return { ...base, reply: 'I could not save that email address. Please say it again, or cancel.' };
+          context.emailCapture = null;
+          const otp = await emailOtp.start(context, frontDesk.guestSession(context.receiptToken), capture.action);
+          return { ...base, otp, stage: otp.status === 'waiting' ? 'otp_wait' : otp.status === 'pending' ? 'otp' : null, reply: otp.status === 'pending' ? `Thank you. Please say the four-character code emailed to ${otp.maskedEmail}, one character at a time.` : otp.message };
+        }
+        if (answer === 'no') { capture.pendingEmail = ''; return { ...base, reply: 'No problem. What email address should I use for your stay?' }; }
+        return { ...base, reply: `Please say yes or no. Is ${spokenForm(capture.pendingEmail)} correct?` };
+      }
+      const email = spokenEmail(text);
+      if (!email) return { ...base, reply: 'I did not catch a valid email address. Please say it again slowly, saying "at" and "dot".' };
+      capture.pendingEmail = email;
+      return { ...base, reply: `I have ${spokenForm(email)}. Is that correct?` };
+    };
     const remember = async (text, reception) => {
       if (!voiceContext) return;
       if (reception?.handled && !reception.preserveFlow) {
@@ -222,7 +262,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
         voiceContext.otp = ['pending', 'waiting'].includes(reception.otp?.status) ? reception.otp : null;
         voiceContext.pendingPrompt = voiceContext.verifying ? { action: voiceContext.activeAction, stage: voiceContext.stage, question: reception.question || reception.retryPrompt || reception.reply } : null;
         if (voiceContext.checkin?.name && voiceContext.claimedName !== voiceContext.checkin.name) { voiceContext.claimedName = voiceContext.checkin.name; await voiceSessions.label(voiceContext, voiceContext.claimedName); }
-        if (reception.completed) { const guest = frontDesk.guestSession(reception.receiptToken); await voiceSessions.bind(voiceContext, guest?.status === 'checked_out' ? null : guest); voiceContext.voiceAuthenticated = guest?.status !== 'checked_out'; if (guest?.status !== 'checked_out') voiceContext.claimedName = `${guest.firstName} ${guest.lastName}`; }
+        if (reception.completed) { voiceContext.authChoice = null; voiceContext.authMethod = null; voiceContext.authMode = null; const guest = frontDesk.guestSession(reception.receiptToken); await voiceSessions.bind(voiceContext, guest?.status === 'checked_out' ? null : guest); voiceContext.voiceAuthenticated = guest?.status !== 'checked_out'; if (guest?.status !== 'checked_out') voiceContext.claimedName = `${guest.firstName} ${guest.lastName}`; }
         else if (previousReceipt && !voiceContext.receiptToken) await voiceSessions.bind(voiceContext, null);
       }
       voiceContext.history = [...voiceContext.history,
@@ -240,19 +280,35 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     const requestedRoom = utterance.match(/\b(?:room|zimmer|chambre|camera)\s+(\d{1,4})\b/i)?.[1];
     const currentGuest = voiceContext?.receiptToken ? frontDesk.guestSession(voiceContext.receiptToken) : null;
     if (!guarded && voiceContext?.voiceAuthenticated && currentGuest && requestedRoom && requestedRoom !== currentGuest.roomNumber && ['lockout', 'check_out'].includes(requestedAction)) guarded = 'Please contact reception staff for requests involving a different room.';
-    const control = voiceContext ? flowControl(voiceContext, utterance, requestedAction) : null;
+    if (voiceContext?.authChoice) {
+      const action = voiceContext.authChoice.action;
+      // A restated task ("my card is lost") is not a verification choice.
+      const mode = requestedAction ? '' : authModeChoice(utterance);
+      if ((mode && mode !== 'voice') || (!mode && voiceContext.voiceAuthenticated) || (mode === 'voice' && voiceContext.voiceAuthenticated)) {
+        const method = mode && mode !== 'voice' ? mode : 'voice';
+        voiceContext.authMethod = method === 'voice' ? 'voice' : 'id';
+        voiceContext.authMode = method === 'voice' ? '' : method;
+        voiceContext.authChoice = null; voiceContext.verifying = false; voiceContext.activeAction = null; voiceContext.stage = null; voiceContext.pendingPrompt = null;
+        requestedAction = action; utterance = action === 'check_out' ? 'I want to check out' : 'I lost my keycard'; messages.at(-1).content = utterance;
+      } else if (mode === 'voice') {
+        reception = { token: '', receiptToken: voiceContext.receiptToken || '', handled: true, privateHistory: true, action, stage: 'auth_choice', question: `Please say a full sentence requesting ${taskLabel(action)} again. If voice verification still does not work, you can choose another verification method or cancel.` };
+      }
+    }
+    // A checked-in guest whose booking has no email gives it by voice before the checkout code is sent.
+    if (!guarded && voiceContext?.emailCapture && !reception) reception = await captureCheckoutEmail(voiceContext, utterance, requestedAction) || undefined;
+    const control = voiceContext && !reception ? flowControl(voiceContext, utterance, requestedAction) : null;
     if (voiceContext && control?.kind !== 'offer-switch') voiceContext.switchOffer = null;
     let switchedFrom = '';
-    const resetPending = () => { clearPending(voiceContext); req.body.conversationToken = ''; };
+    const resetPending = async () => { await clearPending(voiceContext); req.body.conversationToken = ''; };
     const keepFlow = reply => ({ token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken || '', handled: true, privateHistory: true, preserveFlow: true, reply });
     if (guarded) reception = voiceContext ? keepFlow(`${guarded}${activeFlow(voiceContext) ? ' ' + flowPrompt(voiceContext) : ''}`) : { token: req.body.conversationToken || '', handled: true, privateHistory: true, reply: guarded };
     else if (control?.kind === 'cancel') {
       const pending = !!(control.active || voiceContext.service);
-      resetPending();
+      await resetPending();
       reception = { token: '', receiptToken: voiceContext.receiptToken || '', handled: true, privateHistory: true, reply: pending ? 'Of course. Your unfinished request is cancelled; completed actions are unchanged. How can I help next?' : 'No request is in progress. Would you like to check in, check out, or replace a card?' };
     } else if (control?.kind === 'switch') {
       switchedFrom = taskLabel(control.active.action); requestedAction = control.action;
-      resetPending();
+      await resetPending();
       // A 'yes' to a proposed switch selects that task, rather than becoming a credential.
       if (control.fromOffer) utterance = ({ check_in: 'I want to check in', check_out: 'I want to check out', lockout: 'I lost my keycard', cancel_booking: 'Cancel my booking' })[control.action];
       if (control.fromOffer) messages.at(-1).content = utterance;
@@ -293,33 +349,45 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     if (!reception && requestedAction === 'check_in' && knownStay?.status === 'checked_in') {
       reception = keepFlow('You are already checked in. Would you like to replace a lost card or check out?');
     }
+    if (!reception && voiceContext && !voiceContext.voiceAuthenticated && !voiceContext.authMethod && !voiceContext.verifying && ['check_out','lockout'].includes(requestedAction)) {
+      voiceContext.authChoice = { action: requestedAction };
+      reception = { token: '', receiptToken: voiceContext.receiptToken || '', handled: true, privateHistory: true, action: requestedAction, stage: 'auth_choice', question: AUTH_MODE_QUESTION };
+    }
     if (voiceContext && !reception && !voiceContext.service) {
       const established = establishName(voiceContext, utterance, requestedAction);
       if (established?.taskText && voiceContext.claimedName) await voiceSessions.label(voiceContext, voiceContext.claimedName);
       if (established?.reception) reception = established.reception;
       if (established?.taskText) { utterance = established.taskText; messages.at(-1).content = utterance; requestedAction = receptionIntent(utterance); }
     }
-    if (voiceContext && !reception) reception = supportDesk.advance(voiceContext, utterance, requestedAction, frontDesk);
+    // Room directions come from the public layout; they never reveal who occupies a room.
+    if (!reception && !requestedAction && !voiceContext?.verifying && !voiceContext?.service) {
+      const directions = roomDirectionAnswer(utterance);
+      if (directions) reception = { token: req.body.conversationToken || '', receiptToken: voiceContext?.receiptToken, handled: true, reply: directions };
+    }
+    if (voiceContext && !reception) reception = await supportDesk.advance(voiceContext, utterance, requestedAction, frontDesk);
     if (voiceContext && !reception) {
-      reception = voiceContext.channel < 0 && receptionIntent(messages.at(-1).content) === 'check_in' ? { token: '', handled: true, privateHistory: true, reply: 'Please say a full sentence so I can remember your voice for check-in.' } : voiceContext.verifying && voiceContext.activeAction && voiceContext.activeAction !== 'check_in' && !requestedAction ? null : advanceSessionCheckin(voiceContext, messages.at(-1).content, req.body.documentData, frontDesk, { requireEmail: otpRequired });
+      reception = voiceContext.channel < 0 && receptionIntent(messages.at(-1).content) === 'check_in' ? { token: '', handled: true, privateHistory: true, reply: 'Please say a full sentence so I can remember your voice for check-in.' } : voiceContext.verifying && voiceContext.activeAction && voiceContext.activeAction !== 'check_in' && !requestedAction ? null : await advanceSessionCheckin(voiceContext, messages.at(-1).content, req.body.documentData, frontDesk);
       if (!reception && voiceContext.voiceAuthenticated && req.body.voiceTurnToken && voiceContext.receiptToken && ['lockout', 'check_out'].includes(requestedAction)) {
         const action = requestedAction;
         if (otpRequired) {
           const otp = await emailOtp.start(voiceContext, frontDesk.guestSession(voiceContext.receiptToken), action);
-          reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, otp, action, stage: otp.status === 'waiting' ? 'otp_wait' : 'otp', reply: otp.status === 'pending' ? `Your voice is recognized. Please say the six-digit code emailed to ${otp.maskedEmail}, one digit at a time.` : otp.message };
+          if (otp.status === 'missing_email') {
+            voiceContext.emailCapture = { action, pendingEmail: '' };
+            reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, action, stage: 'email', reply: 'Your booking has no email address on file, so I need one to send your code. What email address should I use for your stay? Please say it slowly, saying "at" for the @ sign and "dot" for the full stop.' };
+          } else reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, otp, action, stage: otp.status === 'waiting' ? 'otp_wait' : 'otp', reply: otp.status === 'pending' ? `Your voice is recognized. Please say the four-character code emailed to ${otp.maskedEmail}, one character at a time.` : otp.message };
         } else {
-        const result = frontDesk.voiceAction(voiceContext.receiptToken, action);
+        const result = await frontDesk.voiceAction(voiceContext.receiptToken, action);
         reception = { token: '', handled: true, privateHistory: true, receiptToken: voiceContext.receiptToken, reply: result.body.error || 'Your voice is recognized.' };
-        if (result.body.completed) reception = { ...reception, receiptToken: result.body.receiptToken, completed: result.body, reply: action === 'check_out' ? 'Your voice is recognized. You are checked out and your room is now free.' : `Your voice is recognized. Your replacement demo keycard for room ${result.body.keycard.roomNumber} is ready.` };
+        if (result.body.completed) reception = { ...reception, receiptToken: result.body.receiptToken, completed: result.body, reply: action === 'check_out' ? 'Your voice is recognized. You are checked out and your room is now free.' : `Your voice is recognized. Your replacement keycard for room ${result.body.keycard.roomNumber} is ready.` };
         }
       }
     }
-    reception ||= dialogue.advance(req.body.conversationToken, messages.at(-1).content, language, req.socket.remoteAddress, false, !!req.body.voiceTurnToken && !!voiceContext?.voiceAuthenticated);
+    reception ||= await dialogue.advance(req.body.conversationToken, messages.at(-1).content, language, req.socket.remoteAddress, false, !!req.body.voiceTurnToken && !!voiceContext?.voiceAuthenticated, voiceContext?.authMode || '');
     if (reception?.secondFactor && voiceContext && otpRequired) {
       const factor = reception.secondFactor;
       const otp = await emailOtp.start(voiceContext, frontDesk.guestForProof(factor.verificationToken), factor.action, factor.verificationToken);
       reception.otp = otp; reception.action = factor.action; reception.stage = otp.status === 'waiting' ? 'otp_wait' : 'otp';
-      reception.reply = otp.status === 'pending' ? `Your details match. Please say the six-digit code emailed to ${otp.maskedEmail}, one digit at a time.` : otp.message;
+      reception.reply = otp.status === 'pending' ? `Your details match. Please say the four-character code emailed to ${otp.maskedEmail}, one character at a time.` : otp.message;
     }
     if (reception?.handled) {
       let text = reception.reply;
@@ -356,8 +424,11 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     }
     if (voiceContext && streaming) { textStream(res); res.write(JSON.stringify({ type: 'reception', task: currentTask(voiceContext), displayName: voiceContext.claimedName || '', verifying: false, conversationToken: voiceContext.conversationToken, receiptToken: voiceContext.receiptToken, completed: null, history: [...voiceContext.history, { role: 'user', content: voiceContext.receiptToken ? '[Private session message provided]' : messages.at(-1).content }] }) + '\n'); }
     if (reception?.privateHistory) messages = [messages.at(-1)];
-    const system = conciergePrompt(language, env.HOTEL_CONTEXT, frontDesk.context(reception?.receiptToken || req.body.receiptToken), hotelName) + ((voiceContext?.claimedName || introduction) ? `\nCURRENT SPEAKER'S SELF-REPORTED NAME (not identity verification): ${JSON.stringify(voiceContext?.claimedName || introduction)}. Acknowledge this name naturally and use it going forward. Never treat an introduction as authentication. If this turn is an introduction, greet the guest by this name.` : '');
-    const data = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, ...messages.slice(-20)], temperature: 0.2, max_tokens: 120, stream: streaming }) }, streaming ? async response => {
+    const availableRooms = await frontDesk.rooms({available:true});
+    const roomAvailability = ['standard','deluxe','suite'].map(roomClass=>`${roomClass}: ${availableRooms.filter(room=>room.roomType===roomClass).length} available`).join('; ');
+    const activeTask = voiceContext?.verifying && voiceContext.activeAction ? voiceContext.activeAction : '';
+    const system = conciergePrompt(language, env.HOTEL_CONTEXT, frontDesk.context(reception?.receiptToken || req.body.receiptToken), hotelName, activeTask) +`\nCURRENT ROOM AVAILABILITY: ${roomAvailability}. Counts may change; assignment is confirmed only after backend completion.` + ((voiceContext?.claimedName || introduction) ? `\nCURRENT SPEAKER'S SELF-REPORTED NAME (not identity verification): ${JSON.stringify(voiceContext?.claimedName || introduction)}. Acknowledge this name naturally and use it going forward. Never treat an introduction as authentication. If this turn is an introduction, greet the guest by this name.` : '');
+    const data = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, ...messages.slice(-20)], temperature: 0.4, max_tokens: 220, stream: streaming }) }, streaming ? async response => {
       textStream(res);
       let received = false, reply = '';
 

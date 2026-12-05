@@ -16,7 +16,7 @@ export function createSupportDesk(directory) {
  const save = () => { if(path){ writeFileSync(path+'.tmp',JSON.stringify(tickets,null,2),{mode:0o600}); renameSync(path+'.tmp',path); } };
  const allocate = () => { const used=new Set(tickets.map(t=>t.id)); if(used.size>=9999)throw new Error('Ticket capacity reached. Please try later.'); let id;do{id=randomInt(1,10000);}while(used.has(id));return id; };
  return {
-  advance(context,text,action,desk) {
+  async advance(context,text,action,desk) {
    const response = reply => ({token:context.conversationToken||'',receiptToken:context.receiptToken||'',handled:true,privateHistory:true,reply});
    const end = () => { context.service=null;return {...response('Thank you. Goodbye!'),endConversation:true}; };
    if (context.service?.stage==='happy') {
@@ -32,7 +32,7 @@ export function createSupportDesk(directory) {
     if(flow.stage==='confirm'){
      if(no(text)){context.service=null;return response('Your booking is unchanged.');}
      if(!yes(text))return response('Should I cancel the booking? Please say yes or no.');
-     const result=desk.cancelReservation(flow.reference,flow.name,flow.document);
+     const result=await desk.cancelReservation(flow.reference,flow.name,flow.document);
      if (!result) { context.service={stage:'offer-ticket',request:flow.request}; return response('Those details could not verify a cancellation. Do you want to report a problem?'); }
      context.service={stage:'happy'};
      return response(result ? 'Your booking is cancelled and the room is available. Are you happy with that?' : 'Those details did not verify a cancellable reservation. Would you like a support ticket?');

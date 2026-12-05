@@ -1,10 +1,29 @@
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { readDemoGuests } from './front-desk.js';
 
+// Check-in asks for a voice email, reads it back, then verifies the emailed code before room choice.
+async function withEmail(turn, reply, mailOf) {
+  let x = reply;
+  for (let i = 0; i < 5; i++) {
+    if (/Is that correct|still correct/.test(x.text)) x = await turn('yes');
+    else if (/four-character code/.test(x.text)) x = await turn(mailOf().textContent.match(/code is ([A-Z0-9]{4})/)[1]);
+    else if (/email address/.test(x.text)) x = await turn('guest at example dot com');
+    else break;
+  }
+  return x;
+}
+
+function bookedGuest(t,name) {
+ const directory=mkdtempSync(join(tmpdir(),'auri-booked-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ writeFileSync(join(directory,'demo-bookings.json'),JSON.stringify([{guest_id:'TEST-BOOKED',first_name:name.split(' ')[0],last_name:name.split(' ').slice(1).join(' '),passport_number:null,email:'guest@example.com',booking_reference:'AURI-TESTBOOK',room_number:'401',status:'reserved',synthetic:'true'}]));return directory;
+}
 test('NVIDIA demo authenticates two guests once, recognizes returns, rejects third and resets', async t => {
-  const bindings = new Map(); let channel = 0;
+  const bindings = new Map(); let channel = 0, mail;
   const bridge = { ready: true, async request(op, stream, data) {
     const key = `${stream}:${channel}`;
     if (op === 'finish') return { status: 'accepted', channel, identity: { authenticated: bindings.has(key) } };
@@ -13,12 +32,13 @@ test('NVIDIA demo authenticates two guests once, recognizes returns, rejects thi
     if (op === 'reset') for (const key of bindings.keys()) if (key.startsWith(stream)) bindings.delete(key);
     return {};
   } };
-  const env = { AURI_SESSION_MODE: '1', LLM_NAME: 'apertus-test', LLM_BASE_URL: 'https://test.invalid', LLM_API_KEY: 'test', ELEVENLABS_API_KEY: 'test' };
-  const app = createApp(env, async (_url, init) => {
+  const env = { AURI_SESSION_MODE: '1', LLM_NAME: 'apertus-test', LLM_BASE_URL: 'https://test.invalid', LLM_API_KEY: 'test', ELEVENLABS_API_KEY: 'test', BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com' };
+  const app = (await createApp(env, async (url, init) => {
     const body = JSON.parse(init.body);
+    if (url.includes('brevo.com')) { mail = body; return Response.json({ messageId: 'test' }, { status: 201 }); }
     const approved = body.messages.at(-1).content;
     return Response.json({ choices: [{ message: { content: approved.startsWith('Approved question: ') ? approved.slice(19) : 'Welcome back.' } }] });
-  }, undefined, bridge);
+  }, undefined, bridge));
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -34,7 +54,8 @@ test('NVIDIA demo authenticates two guests once, recognizes returns, rejects thi
     const pcm = await fetch(`${base}/api/session/audio`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Capture-Token': captureToken, 'X-Audio-Sequence': '0' }, body: Buffer.alloc(6400) });
     assert.equal(pcm.status, 200);
     const { voiceTurnToken } = await post('session/finish', { captureToken, text });
-    return post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken });
+    const reply = await post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken });
+    return reply.stage === 'auth_choice' ? turn('Use ID verification') : reply.stage === 'room_class' ? turn('Standard') : reply;
   };
   const [a, b] = readDemoGuests().filter(g => g.status === 'checked_in');
   assert.equal((await turn('I lost my keycard')).stage, 'identity');
@@ -66,7 +87,7 @@ test('NVIDIA demo authenticates two guests once, recognizes returns, rejects thi
   assert.equal(checkin.stage, 'passport');
   const named = await post('chat', { messages: [{ role: 'user', content: 'RRW112B' }], scanContextToken: checkin.scanContextToken, documentData: { number: 'RRW112B', name: 'New Guest' } });
   assert.equal(named.stage, 'full_name');
-  const assigned = await turn('My name is New Guest');
+  const assigned = await withEmail(turn, await turn('My name is New Guest'), () => mail);
   assert.ok(assigned.completed.keycard);
   const room = assigned.completed.keycard.roomNumber;
   assert.equal((await turn('I lost my keycard')).completed.keycard.roomNumber, room);
@@ -95,13 +116,13 @@ test('email OTP gates voice checkout and replacement keys, including backup auth
     if (op === 'unbind') bindings.delete(`${stream}:${data.channel}`);
     return {};
   } };
-  const env = { AURI_SESSION_MODE: '1', OTP_REQUIRED: '1', BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com', LLM_NAME: 'test', LLM_BASE_URL: 'https://llm.invalid', LLM_API_KEY: 'test' };
-  const app = createApp(env, async (url, init) => {
+  const env = { AURI_DATA_DIR: bookedGuest(t,'Test Guest'), AURI_SESSION_MODE: '1', OTP_REQUIRED: '1', BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com', LLM_NAME: 'test', LLM_BASE_URL: 'https://llm.invalid', LLM_API_KEY: 'test' };
+  const app = (await createApp(env, async (url, init) => {
     const body = JSON.parse(init.body);
     if (url.includes('brevo.com')) { mail = body; return Response.json({ messageId: 'test' }, { status: 201 }); }
     const approved = body.messages.at(-1).content;
     return Response.json({ choices: [{ message: { content: approved.startsWith('Approved question: ') ? approved.slice(19) : 'Hello.' } }] });
-  }, undefined, bridge);
+  }, undefined, bridge));
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api/`;
@@ -114,35 +135,38 @@ test('email OTP gates voice checkout and replacement keys, including backup auth
     const { captureToken } = await post('session/begin', { sessionToken });
     await fetch(base + 'session/audio', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Capture-Token': captureToken, 'X-Audio-Sequence': '0' }, body: Buffer.alloc(6400) });
     const { voiceTurnToken } = await post('session/finish', { captureToken, text });
-    return post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken });
+    const reply = await post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken });
+    return reply.stage === 'auth_choice' ? turn('Use ID verification') : reply.stage === 'room_class' ? turn('Standard') : reply;
   };
   await turn('Hello my name is Test Guest');
   const checkin = await turn('I want to check in');
   await post('chat', { messages: [{ role: 'user', content: 'OTP12345' }], scanContextToken: checkin.scanContextToken, documentData: { number: 'OTP12345', name: 'Test Guest' } });
-  const email = await turn('My name is Test Guest'); assert.equal(email.stage, 'email');
-  const stay = await post('chat', { messages: [{ role: 'user', content: 'guest@example.com' }], scanContextToken: email.scanContextToken });
+  const stay = await withEmail(turn, await turn('My name is Test Guest'), () => mail); assert.ok(stay.completed);
+  assert.ok(!stay.text.includes('email address'));
   assert.ok(stay.completed.keycard); assert.equal(bindings.size, 1);
   const pending = await turn('I want to check out');
   assert.equal(pending.completed, null); assert.equal(pending.otp.status, 'pending');
-  const code = mail.textContent.match(/code is (\d{6})/)[1];
+  const code = mail.textContent.match(/code is ([A-Z0-9]{4})/)[1];
   await post('otp/verify', { id: pending.otp.id, code: code === '000000' ? '000001' : '000000' }, 409);
   assert.equal(bindings.size, 1);
   const done = await post('otp/verify', { id: pending.otp.id, code });
   assert.equal(done.state.completed.action, 'check_out'); assert.equal(bindings.size, 0);
   await post('otp/verify', { id: pending.otp.id, code }, 409);
 
-  // Another checked-in guest has no email: backup details cannot issue a card.
+  // Backup details still require email verification before issuing a card.
   channel = 1; const guest = readDemoGuests().find(g => g.status === 'checked_in');
   await turn('Hello my name is Backup Guest');
   await turn('I lost my keycard'); await turn(`Room ${guest.room_number}, last name ${guest.last_name}`);
   await turn(guest.passport_number); const backup = await turn(guest.credit_card_last4);
-  assert.equal(backup.completed, null); assert.equal(backup.otp.status, 'missing_email'); assert.equal(bindings.size, 0);
+  assert.equal(backup.completed, null); assert.equal(backup.otp.status, 'pending'); assert.equal(bindings.size, 0);
+  const backupCode=mail.textContent.match(/code is ([A-Z0-9]{4})/)[1];
+  const reissued=await post('otp/verify',{id:backup.otp.id,code:backupCode});assert.ok(reissued.state.completed.keycard);assert.equal(bindings.size,1);
 });
 
 test('spoken OTP stays local and typed feedback retains the guest and complaint', async t => {
   const { mkdtempSync, readFileSync, existsSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
-  const directory = mkdtempSync(join(tmpdir(), 'auri-voice-feedback-'));
+  const directory = bookedGuest(t,'Demo Guest');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const bindings = new Map(); let channel = 0, mail; const modelInputs = [];
   const bridge = { ready: true, async request(op, stream, data) {
@@ -152,12 +176,12 @@ test('spoken OTP stays local and typed feedback retains the guest and complaint'
     if (op === 'unbind') bindings.delete(`${stream}:${data.channel}`);
     return {};
   } };
-  const app = createApp({ AURI_SESSION_MODE: '1', OTP_REQUIRED: '1', AURI_DATA_DIR: directory, BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com', LLM_NAME: 'test', LLM_BASE_URL: 'https://llm.invalid', LLM_API_KEY: 'test' }, async (url, init) => {
+  const app = (await createApp({ AURI_SESSION_MODE: '1', OTP_REQUIRED: '1', AURI_DATA_DIR: directory, BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com', LLM_NAME: 'test', LLM_BASE_URL: 'https://llm.invalid', LLM_API_KEY: 'test' }, async (url, init) => {
     const body = JSON.parse(init.body);
     if (url.includes('brevo.com')) { mail = body; return Response.json({ messageId: 'test' }, { status: 201 }); }
     modelInputs.push(JSON.stringify(body));
     return Response.json({ choices: [{ message: { content: body.messages.at(-1).content.replace(/^Approved question: /, '') } }] });
-  }, undefined, bridge);
+  }, undefined, bridge));
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api/`;
@@ -171,15 +195,14 @@ test('spoken OTP stays local and typed feedback retains the guest and complaint'
     await fetch(base + 'session/audio', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Capture-Token': captureToken, 'X-Audio-Sequence': '0' }, body: Buffer.alloc(6400) });
     return (await post('session/finish', { captureToken, text })).voiceTurnToken;
   };
-  const turn = async text => post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken: await proof(text) });
+  const turn = async text => { const reply=await post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken: await proof(text) }); return reply.stage==='room_class'?turn('Standard'):reply; };
   const typed = (text, serviceContextToken, status = 200) => post('chat', { messages: [{ role: 'user', content: text }], serviceContextToken }, status);
   await turn('Hello my name is Demo Guest');
   const first = await turn('I want to check in');
   await post('chat', { messages: [{ role: 'user', content: 'VOICEOTP12' }], scanContextToken: first.scanContextToken, documentData: { number: 'VOICEOTP12', name: 'Demo Guest' } });
-  const email = await turn('My name is Demo Guest');
-  await post('chat', { messages: [{ role: 'user', content: 'guest@example.com' }], scanContextToken: email.scanContextToken });
-  const pending = await turn('I lost my keycard'); assert.equal(pending.completed, null); assert.match(pending.text, /say the six-digit code/); assert.equal(pending.expression, 'concerned');
-  const code = mail.textContent.match(/code is (\d{6})/)[1];
+  assert.ok((await withEmail(turn, await turn('My name is Demo Guest'), () => mail)).completed);
+  const pending = await turn('I lost my keycard'); assert.equal(pending.completed, null); assert.match(pending.text, /say the four-character code/); assert.equal(pending.expression, 'concerned');
+  const code = mail.textContent.match(/code is ([A-Z0-9]{4})/)[1];
   const wrong = code === '000000' ? '000001' : '000000';
   await post('otp/voice', { id: pending.otp.id, text: wrong, voiceTurnToken: await proof(wrong) }, 409);
   const spoken = 'My code is ' + code.split('').join(' '), voiceTurnToken = await proof(spoken);

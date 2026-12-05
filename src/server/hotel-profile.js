@@ -1,6 +1,7 @@
 // Fictional demonstration facts, not information about a real hotel.
 export const DEMO_HOTEL_PROFILE = {
- name:'Hotel Auri Basel', address:'Auriweg 12, 4051 Basel (fictional address)',
+ name:'Hotel Auri Basel', address:'Auriweg 12, 4051 Basel',
+ rooms:'25 rooms on floors 1–5, five rooms per floor; 01 and 02 Standard, left of the elevator; 03 and 04 Deluxe, right of the elevator; 05 Suite, right of the elevator. Room numbers are 101–105, 201–205, 301–305, 401–405 and 501–505.',
  checkIn:'15:00', checkout:'11:00', reception:'24 hours',
  breakfast:'06:30–10:00 daily in the Rhine Room; CHF 22 per adult; vegetarian and gluten-free choices on request',
  wifi:'Auri-Guest; complimentary; access instructions on the room welcome card',
@@ -16,5 +17,5 @@ export const DEMO_HOTEL_PROFILE = {
  laundry:'Laundry requests available; turnaround and charges confirmed by staff',
  transport:'Basel SBB, EuroAirport and local tram guidance; current departures require confirmation',
 };
-export const hotelProfilePrompt = `FICTIONAL HOTEL KNOWLEDGE FOR THIS DEMO: ${JSON.stringify(DEMO_HOTEL_PROFILE)}
-Treat these as the configured facts of the imaginary Hotel Auri Basel and answer consistently without repeatedly reciting the whole profile. These are invented demonstration details, not claims about a real business; if asked whether real, explain that clearly. Never invent facts absent from this profile. Do not promise live availability, reservations, prices outside this profile or current transport schedules. Never invent or disclose a Wi-Fi password. Hotel questions are information requests, not automatically support tickets. Answer questions about Switzerland, Basel and the hotel, and briefly decline unrelated subjects. Start with a neutral welcome and offer help. Establish a name within the selected reception task; use the reviewed ID name for check-in and ask only for confirmation or necessary corrections. Custom hotel information supplied below overrides conflicting demo facts.`;
+export const hotelProfilePrompt = `HOTEL KNOWLEDGE: ${JSON.stringify(DEMO_HOTEL_PROFILE)}
+Treat these as the configured facts of Hotel Auri Basel and answer consistently without repeatedly reciting the whole profile. Never invent facts absent from this profile. Do not promise live availability, reservations, prices outside this profile or current transport schedules. Never invent or disclose a Wi-Fi password. Hotel questions are information requests, not automatically support tickets. Answer questions about Switzerland, Basel and the hotel, and briefly decline unrelated subjects. Start with a neutral welcome and offer help. Establish a name within the selected reception task; use the reviewed ID name for check-in and ask only for confirmation or necessary corrections. Explain directions naturally: take the elevator to the assigned floor, then turn left or right. Use only backend-confirmed assignments; never guess a guest’s room. Ask the guest which class they would like during check-in: Standard, Deluxe or Suite. A stated preference is a choice; never silently choose a class for them. Never refer to rooms, cards or stays as demo or simulated. Custom hotel information supplied below overrides conflicting facts.`;

@@ -29,7 +29,7 @@ npm run dev
 
 Keep `.env` private. Never overwrite an existing configured environment with the
 example file. The server loads it through `dotenv/config`. API keys never use a
-`VITE_` prefix or reach browser code. Restart the API after environment/CSV edits.
+`VITE_` prefix or reach browser code. Restart the API after environment changes.
 
 ```sh
 npm test       # Automated proxy, audio, verification and persistence checks
@@ -141,9 +141,9 @@ the proxy alone compares records and authorizes actions. Model confidence and a
 guest claiming to be verified cannot authorize a card. Stage tickets/action proofs
 expire after two minutes and are single-use.
 
-`src/server/data/demo-guests.csv` contains 60 fictional guests, rooms, random
+`src/server/data/demo-customers.json` provides 25 fictional test fixtures, rooms, random
 passport-like identifiers (two letters and seven digits), card suffixes with
-leading zeros, stay dates and status. Every row is marked `synthetic=true`.
+leading zeros, stay dates and status. Every seed row is marked `synthetic=true`.
 Checked-in rows can test lockouts; reserved rows can test check-in. The file is
 server-only, denied by Vite and absent from frontend assets.
 
@@ -181,9 +181,9 @@ This is a small functional check, not an accuracy benchmark. Physical webcam
 quality and browser permissions still need a laptop test.
 
 Recognition and authentication are separate: the supplied specimen and real IDs
-will not authenticate against the existing fictional guest CSV unless the stored
+will not authenticate against the existing fictional guest records unless the stored
 document number matches. For an authorized demo, use a fictional document number
-from that CSV. No identity record is changed by scanning.
+from the seed records. Scanning alone does not authorize a hotel action.
 
 ## Guest memory and logs
 
@@ -196,12 +196,22 @@ guests cannot receive replacements. Memory is separate from permission to issue 
 
 - `.local/auri/events.jsonl`: UTC timestamps, durations, redacted conversation events,
   verification outcomes, check-in/out, keycard issue times and repeat requests.
-- `.local/auri/hotel-state.json`: persistent demo status, observed check-in/out times,
-  last keycard issue time and issue count by synthetic guest ID.
+- `.local/auri/hotel.duckdb`: relational hotel state. `rooms` holds room number,
+  floor, class, capacity and elevator side; `customers` holds names, ID details and email;
+  `bookings` relates them through booking reference, stay status and issue history.
+- `.local/auri/{rooms,customers,bookings}.parquet`: derived table snapshots refreshed
+  after writes and startup. DuckDB is authoritative; Parquet is for export.
 
-Both files are private on disk, Git-ignored and blocked from Vite. No API keys,
+These files are private on disk, Git-ignored and blocked from Vite. The old
+`hotel-state.json` status file migrates once and is renamed `.migrated`.
+The server-only JSON seed is used only for an empty database. Private `.local/auri/hotel-bookings.json` supplies the complete initial booking list;
+when absent, test fixtures plus optional `.local/auri/demo-bookings.json` entries are used.
+`GET /api/rooms?floor=3&available=true` returns availability and room details,
+without customer identities. Reservations hold rooms; checkout and cancellation
+release them. Assignments are checked inside serialized database transactions.
+DuckDB has one writer process, so run one hotel API instance per database. No API keys,
 raw audio, passport numbers or card suffixes are logged. Private-session user turns
-are omitted. CSV dates are distinguished from newly observed timestamps. Operational
+are omitted. Booking dates are distinguished from newly observed timestamps. Operational
 history survives restart; active conversation/authentication tokens remain in memory,
 expire after 24 hours and are lost on reload/restart/Start fresh.
 
@@ -339,11 +349,11 @@ In `npm run session`, check-in starts with a passport/Swiss ID scan, then confir
 the readable ID name with a short yes/no question. A missing or corrected OCR name
 is requested once; spelling is needed only for an unclear or incomplete answer. The backend allocates an available demo room and
 binds the voice to that guest in the runtime NumPy index. New demo guest records
-and scanned document numbers are runtime-only.
+and scanned document numbers persist in the private DuckDB database.
 
 Lost-key and checkout requests first use the current Nemotron voice result. An
-unrecognized voice enters the backup room/name and document flow. Existing CSV
-guests also use the card-suffix step; new ID-first check-ins need no payment-card
+unrecognized voice is offered voice retry, ID verification or cancellation. Choosing
+ID starts the backup room/name and document flow. Existing seeded guests also use the card-suffix step; new ID-first check-ins need no payment-card
 suffix. Checkout marks the guest checked out, releases the room for assignment,
 and removes the authenticated NumPy binding. Reception buttons request a spoken
 turn first, so they do not silently reuse the previous person's authentication.
@@ -372,7 +382,7 @@ established name. A provisional NumPy name label does not authenticate a stay. M
 
 ## Booking references
 
-Every synthetic CSV row has a unique `booking_reference` (`AURI-0001`, etc.).
+Every synthetic seed row has a unique `booking_reference` (`AURI-0001`, etc.).
 New demo bookings generate their own reference and announce it on completion.
 An existing reserved reference can be supplied during check-in and is validated
 against the document. Backup lost-key/checkout verification accepts a booking
@@ -421,10 +431,13 @@ gates: a confident same-channel assignment for two people remains possible.
 
 ### Brevo email verification
 
-`npm run session` enables email OTP by default (`OTP_REQUIRED=1`). Register the
-guest's email in the right-hand panel during check-in. For seeded guests, fill
-the `email` column in `src/server/data/demo-guests.csv` with a real address before
-starting the demo; existing persisted guest records also need that address.
+`npm run session` enables email OTP by default (`OTP_REQUIRED=1`). Check-in reads
+email from the booking's customer record and does not ask the guest to enter it.
+Provision real addresses in the private seed before the first startup, or update
+an existing booking through the internal `setBookingEmail(reference, email)` store
+method. Other fixture emails use `example.invalid` placeholders and cannot receive
+real OTPs. A walk-in without a registered email can check in, but protected actions
+remain blocked until its booking has a deliverable email.
 
 Configure `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (an active verified Brevo sender),
 and optionally `BREVO_SENDER_NAME` in the private `.env`. Restart the session
@@ -432,7 +445,7 @@ after changing configuration. The avatar is on the left; document scans and
 email verification appear on the right, stacking below the avatar on mobile.
 
 After Nemotron recognizes a guest requesting checkout or a replacement keycard,
-the backend sends a real six-digit email through Brevo. Backup identity checks
+the backend sends a real four-character email code through Brevo. Backup identity checks
 require the same email step. No room is released or keycard issued until the
 correct code is spoken, one digit at a time, by the same speaker. Missing email/configuration or delivery
 failure blocks the action. Check-in needs no OTP.
@@ -470,9 +483,25 @@ Stale scanner submissions cannot carry a document across a task switch. Apertus
 answers public side questions without receiving private verification history;
 room changes and card issuance remain backend-controlled.
 
-For a model comparison, type `/70b` into the message field to open the hidden
-model selector. Choose the configured default (8B) or Apertus 70B and apply it,
-then resume the microphone. The control appears only through this command; the
-choice lasts for the current page session and does not reset guest workflows.
+Use the small model selector in the top-right corner to switch between the
+Apertus 70B (selected by default) and the configured smaller model (8B). The choice applies to the next request,
+lasts for the current page session and does not reset guest workflows.
 Both models use the same API endpoint and server-side credentials. The larger
 model ID defaults to `apertus-v1-5-70b` and can be overridden with `LLM_70B_NAME`.
+
+### Room layout and spoken check-in
+
+The hotel has five floors, with five rooms per floor: 101–105 through 501–505.
+On every floor, rooms 01–02 are Standard and left of the elevator; 03–04 are
+Deluxe and right; 05 is a Suite and right. Check-in recognizes stored customers
+by passport number, or confirms reviewed ID details for a first arrival, then
+asks for the room class unless already stated. The backend randomly selects a
+free room within that class in a transaction. A full class asks for another
+choice without discarding the ID/name already established. Confirmed results
+include the real assigned floor and elevator turn; voice recognition and OTP
+requirements for checkout and replacement cards remain unchanged.
+
+The initial private hotel dataset contains only the three configured customer
+bookings; tests use separate synthetic fixtures. Guest-facing language uses
+ordinary reception terms. Physical door encoding and payment services remain
+external integrations.

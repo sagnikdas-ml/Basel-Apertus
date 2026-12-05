@@ -1,24 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { createHotelStore } from './hotel-store.js';
+import { demoCustomers } from './seed-customers.js';
+import { roomDirections } from './room-layout.js';
 import { randomBytes } from 'node:crypto';
+import { validEmail } from './email-otp.js';
 
 const ACTIONS = new Set(['check_in', 'check_out', 'lockout']);
 const normalize = value => String(value).normalize('NFKC').trim().toUpperCase();
-export function readDemoGuests() {
-  const lines = readFileSync(new URL('./data/demo-guests.csv', import.meta.url), 'utf8').trim().split(/\r?\n/);
-  const header = lines.shift().split(',');
-  return lines.map(line => {
-    const cells = line.split(',');
-    if (cells.length !== header.length) throw new Error('Invalid demo fixture.');
-    const row = Object.fromEntries(header.map((name, i) => [name, cells[i]]));
-    // Passport-like values are generated test data; every row must stay marked synthetic.
-    if (row.synthetic !== 'true' || !/^[A-Z]{2}\d{7}$/.test(row.passport_number) || !/^\d{4}$/.test(row.credit_card_last4)) throw new Error('Only clearly fictional demo records are supported.');
-    return row;
-  });
-}
-export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store, options = {}) {
-  const records = guests.map(guest => ({ ...guest }));
-  store?.hydrate(records);
-  store?.save(records);
+export const readDemoGuests = demoCustomers;
+export async function createFrontDesk(guests, now = Date.now, store, options = {}) {
+  const ownsStore = !store;
+  store ||= await createHotelStore(undefined, now);
+  const records = await store.initialize(guests);
   const secondFactorApproved = new Set();
   const checkpoints = new Map();
   const proofs = new Map(), receipts = new Map(), attempts = new Map();
@@ -35,6 +27,10 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
     return { status: 200, body: { verified: true, verificationToken: token, expiresInSeconds: 120 } };
   };
   return {
+    // Email code service for check-in verification; null when not configured (check-in then cannot complete).
+    codes: options.codes || null,
+    close() { if (ownsStore) store.close(); },
+    rooms(filter) { return store.rooms(filter); },
     revoke(token) { checkpoints.delete(token); proofs.delete(token); },
     identify(input, client) {
       prune();
@@ -42,10 +38,21 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       const limit = attempts.get(client) || { count: 0, expires: now() + 60000 };
       if (limit.count >= 6) return { status: 429, body: { error: 'Too many attempts. Please wait a minute or contact reception staff.' } };
       limit.count++; attempts.set(client, limit);
-      const matches = records.filter(guest => (input.bookingReference ? normalize(guest.booking_reference || '') === normalize(input.bookingReference) : normalize(guest.room_number) === normalize(input.roomNumber)) && normalize(guest.last_name) === normalize(input.lastName) && eligible(guest, input.action));
+      const matches = records.filter(guest => (input.bookingReference ? normalize(guest.booking_reference || '') === normalize(input.bookingReference) : normalize(guest.room_number) === normalize(input.roomNumber)) && normalize(guest.last_name) === normalize(input.lastName) && eligible(guest, input.action) && (input.mode !== 'card' || !!guest.credit_card_last4));
       if (matches.length !== 1) { store?.log('verification.identity_failed', { action: input.action }); return invalid; }
       store?.log('verification.identity_matched', { guestId: matches[0].guest_id, action: input.action });
-      return { status: 200, body: { next: 'passport', checkpointToken: checkpoint(matches[0], input.action, 'passport') } };
+      const next = input.mode === 'card' ? 'card' : 'passport'; return { status: 200, body: { next, checkpointToken: checkpoint(matches[0], input.action, next) } };
+    },
+    passportOnly(input, client) {
+      prune();
+      if (!input || !ACTIONS.has(input.action) || typeof input.passportNumber !== 'string' || !input.passportNumber.trim() || input.passportNumber.length > 100) return { status: 400, body: { error: 'Passport number is required.' } };
+      const limit = attempts.get(client) || { count: 0, expires: now() + 60000 };
+      if (limit.count >= 6) return { status: 429, body: { error: 'Too many attempts. Please wait a minute or contact reception staff.' } };
+      limit.count++; attempts.set(client, limit);
+      const matches = records.filter(guest => guest.passport_number && normalize(guest.passport_number) === normalize(input.passportNumber) && eligible(guest, input.action));
+      if (matches.length !== 1) { store?.log('verification.passport_failed', { action: input.action }); return invalid; }
+      store?.log('verification.passport_matched', { guestId: matches[0].guest_id });
+      return proofFor(matches[0], input.action);
     },
     passport(input) {
       prune(); const pending = checkpoints.get(input?.checkpointToken);
@@ -76,7 +83,7 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       proofs.set(token, { guest: match[0], action: input.action, expires: now() + 120000 });
       return { status: 200, body: { verified: true, verificationToken: token, expiresInSeconds: 120 } };
     },
-    complete(input) {
+    async complete(input) {
       prune();
       const proof = proofs.get(input?.verificationToken);
       if (!proof || input.action !== proof.action) return { status: 403, body: { error: 'Verify your details again before completing this request.' } };
@@ -84,39 +91,44 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       secondFactorApproved.delete(input.verificationToken);
       proofs.delete(input.verificationToken); // Every authorization is single-use.
       if (!eligible(proof.guest, proof.action)) return { status: 409, body: { error: 'This request can no longer be completed. Please contact reception staff.' } };
-      const timestamp = new Date(now()).toISOString();
-      if (proof.action === 'check_in') { proof.guest.status = 'checked_in'; proof.guest.checkedInAt = timestamp; proof.guest.checkedOutAt = null; }
-      if (proof.action === 'check_out') { proof.guest.status = 'checked_out'; proof.guest.checkedOutAt = timestamp; }
-      const keycard = proof.action === 'check_out' ? null : { id: `DEMO-KEY-${randomBytes(5).toString('hex').toUpperCase()}`, roomNumber: proof.guest.room_number, label: 'DEMO ONLY — does not open a door' };
-      if (keycard) { proof.guest.lastKeycardIssuedAt = timestamp; proof.guest.keycardIssueCount = (proof.guest.keycardIssueCount || 0) + 1; }
-      store?.save(records);
-      store?.log(`reception.${proof.action}`, { guestId: proof.guest.guest_id, roomNumber: proof.guest.room_number, keycardId: keycard?.id || null, keycardIssueCount: proof.guest.keycardIssueCount || 0 });
-      const result = proof.action === 'check_in' ? 'The verified guest completed a simulated check-in; a demo keycard receipt was created.' : proof.action === 'check_out' ? 'The verified guest completed a simulated check-out; no payment was processed.' : 'The verified guest completed a room-lockout request; a replacement demo keycard receipt was created.';
+      const previousRoom = proof.guest.room_number;
+      let updated;
+      try { updated = await store.apply(proof.guest, proof.action); }
+      catch (error) { if (error.status === 409) return { status: 409, body: { error: error.message } }; throw error; }
+      let saved = records.find(g => g.booking_reference === updated.booking_reference);
+      if (!saved) { saved = updated; records.push(saved); } else Object.assign(saved, updated);
+      proof.guest = saved;
+      const keycard = proof.action === 'check_out' ? null : { id: `KEY-${randomBytes(5).toString('hex').toUpperCase()}`, roomNumber: saved.room_number, floor: saved.floor, roomClass: saved.room_class, elevatorSide: saved.elevatorSide, directions: roomDirections({roomNumber:saved.room_number,floor:saved.floor,elevatorSide:saved.elevatorSide}), label: 'Hotel Auri Basel keycard' };
+      store?.log(`reception.${proof.action}`, { guestId: proof.guest.guest_id, roomNumber: proof.guest.room_number || previousRoom, keycardId: keycard?.id || null, keycardIssueCount: proof.guest.keycardIssueCount || 0 });
+      const result = proof.action === 'check_in' ? 'The verified guest completed a check-in; a keycard receipt was created.' : proof.action === 'check_out' ? 'The verified guest completed a check-out; no payment was processed.' : 'The verified guest completed a room-lockout request; a replacement keycard receipt was created.';
       const receiptToken = randomBytes(32).toString('hex');
       receipts.set(receiptToken, { context: result, guest: proof.guest, expires: now() + 86400000 });
       return { status: 200, body: { completed: true, demo: true, action: proof.action, bookingReference: proof.guest.booking_reference || '', keycard, receiptToken } };
     },
-    cancelReservation(reference, name, document) {
-      const guest = records.find(g => g.status === 'reserved' && normalize(g.booking_reference || '') === normalize(reference) && (normalize(`${g.first_name} ${g.last_name}`) === normalize(name) || normalize(g.last_name) === normalize(name)) && normalize(g.passport_number) === normalize(document));
+    async cancelReservation(reference, name, document) {
+      const guest = await store.cancelReservation(reference, name, document);
       if (!guest) return false;
-      guest.status = 'cancelled'; store?.save(records); store?.log('reception.booking_cancelled', { guestId: guest.guest_id }); return true;
+      const saved = records.find(g => g.booking_reference === guest.booking_reference); if (saved) Object.assign(saved, guest);
+      store.log('reception.booking_cancelled', { guestId: guest.guest_id }); return true;
     },
-    demoCheckin(documentNumber, fullName, reference = '', email = '') {
+    customerForDocument(documentNumber, reference = '') {
+      const matches = records.filter(g => g.passport_number && normalize(g.passport_number) === normalize(documentNumber) && (!reference || normalize(g.booking_reference) === normalize(reference)));
+      if (new Set(matches.map(g => g.guest_id)).size !== 1) return null;
+      const guest = matches.find(g => g.status === 'reserved') || matches[0];
+      return { name: `${guest.first_name} ${guest.last_name}`, bookingReference: guest.status === 'reserved' ? guest.booking_reference : '', roomClass: guest.room_class, email: guest.email || '' };
+    },
+    async demoCheckin(documentNumber, fullName, reference = '', email = '', roomClass = '') {
       if (records.some(guest => guest.status === 'checked_in' && normalize(guest.passport_number) === normalize(documentNumber))) return { status: 409, body: { error: 'This document is already checked in. Please ask for a replacement keycard instead.' } };
-      if (reference) {
-        const reserved = records.find(guest => normalize(guest.booking_reference || '') === normalize(reference) && guest.status === 'reserved');
-        if (!reserved || normalize(reserved.passport_number) !== normalize(documentNumber)) return invalid;
-        if (email) reserved.email = email;
-        const parts = fullName.trim().split(/\s+/); reserved.first_name = parts.slice(0, -1).join(' ') || parts[0]; reserved.last_name = parts.at(-1);
-        if (records.some(guest => guest.status === 'checked_in' && guest.room_number === reserved.room_number)) return { status: 409, body: { error: 'Please contact reception for a new room assignment.' } };
-        return this.complete({ action: 'check_in', verificationToken: proofFor(reserved, 'check_in').body.verificationToken });
-      }
-      const occupied = new Set(records.filter(guest => guest.status === 'checked_in').map(guest => guest.room_number));
-      const room = Array.from({ length: 60 }, (_, i) => String(101 + i)).find(room => !occupied.has(room));
-      if (!room) return { status: 409, body: { error: 'No demo rooms are available. Please contact reception.' } };
+      const candidates = records.filter(guest => guest.status === 'reserved' && (reference ? normalize(guest.booking_reference || '') === normalize(reference) : guest.passport_number ? normalize(guest.passport_number) === normalize(documentNumber) : normalize(guest.first_name+' '+guest.last_name) === normalize(fullName)));
+      if (candidates.length > 1) return { status: 409, body: { error: 'More than one booking matches. Please provide your booking reference.' } };
+      const reserved = candidates[0];
+      const customer = records.find(guest => normalize(guest.passport_number) === normalize(documentNumber));
+      if (reference && (!reserved || reserved.passport_number && normalize(reserved.passport_number) !== normalize(documentNumber))) return invalid;
       const parts = fullName.trim().split(/\s+/);
-      const guest = { guest_id: `session-${randomBytes(8).toString('hex')}`, email, booking_reference: `AURI-${randomBytes(4).toString('hex').toUpperCase()}`, first_name: parts.slice(0, -1).join(' ') || parts[0], last_name: parts.at(-1), room_number: room, passport_number: documentNumber, credit_card_last4: '', status: 'reserved', synthetic: 'true' };
-      records.push(guest);
+      const guest = { ...(reserved || {}), guest_id: reserved?.guest_id || `session-${randomBytes(8).toString('hex')}`, email: email || reserved?.email || customer?.email || '',
+        booking_reference: reserved?.booking_reference || `AURI-${randomBytes(4).toString('hex').toUpperCase()}`,
+        first_name: parts.slice(0,-1).join(' ') || parts[0], last_name: parts.at(-1), passport_number: documentNumber,
+        room_class: roomClass || reserved?.room_class || 'standard', credit_card_last4: reserved?.credit_card_last4 || '', status: 'reserved', synthetic: 'true' };
       return this.complete({ action: 'check_in', verificationToken: proofFor(guest, 'check_in').body.verificationToken });
     },
     guestForProof(verificationToken) {
@@ -124,35 +136,44 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
       const guest = proof.guest;
       return { guestId: guest.guest_id, firstName: guest.first_name, lastName: guest.last_name, email: guest.email || '', status: guest.status };
     },
-    completeAfterOtp(verificationToken, action, guestId) {
+    async completeAfterOtp(verificationToken, action, guestId) {
       prune(); const proof = proofs.get(verificationToken);
       if (!proof || proof.guest.guest_id !== guestId || proof.action !== action) return { status: 403, body: { error: 'Verification expired. Please start again.' } };
       secondFactorApproved.add(verificationToken);
-      try { return this.complete({ verificationToken, action }); } finally { secondFactorApproved.delete(verificationToken); }
+      try { return await this.complete({ verificationToken, action }); } finally { secondFactorApproved.delete(verificationToken); }
     },
-    voiceActionAfterOtp(receiptToken, action, guestId) {
+    async voiceActionAfterOtp(receiptToken, action, guestId) {
       prune(); const receipt = receipts.get(receiptToken);
       if (!receipt || receipt.guest.guest_id !== guestId || !ACTIONS.has(action) || !eligible(receipt.guest, action)) return { status: 403, body: { error: 'The stay is no longer eligible for this request.' } };
       return this.completeAfterOtp(proofFor(receipt.guest, action).body.verificationToken, action, guestId);
     },
-    voiceAction(receiptToken, action) {
+    async voiceAction(receiptToken, action) {
       prune();
       const receipt = receipts.get(receiptToken);
       if (!receipt || !ACTIONS.has(action) || !eligible(receipt.guest, action)) return { status: 403, body: { error: 'Please contact reception staff for this request.' } };
       const proof = proofFor(receipt.guest, action);
       return this.complete({ action, verificationToken: proof.body.verificationToken });
     },
+    // Saves an email spoken at checkout for a booking that has none, so its code can be sent.
+    async saveGuestEmail(receiptToken, email) {
+      prune(); const receipt = receipts.get(receiptToken);
+      if (!receipt || !validEmail(email) || !receipt.guest.booking_reference) return false;
+      try { await store.setBookingEmail(receipt.guest.booking_reference, email); } catch { return false; }
+      receipt.guest.email = email;
+      const saved = records.find(g => g.booking_reference === receipt.guest.booking_reference); if (saved) saved.email = email;
+      return true;
+    },
     guestSession(receiptToken) {
       prune(); const receipt = receipts.get(receiptToken);
       if (!receipt) return null;
       const guest = receipt.guest;
-      return { guestId: guest.guest_id, bookingReference: guest.booking_reference || '', email: guest.email || '', firstName: guest.first_name, lastName: guest.last_name, roomNumber: guest.room_number, status: guest.status, lastKeycardIssuedAt: guest.lastKeycardIssuedAt || null, keycardIssueCount: guest.keycardIssueCount || 0 };
+      return { guestId: guest.guest_id, bookingReference: guest.booking_reference || '', email: guest.email || '', firstName: guest.first_name, lastName: guest.last_name, roomNumber: guest.room_number, floor: guest.floor, roomClass: guest.room_class, elevatorSide: guest.elevatorSide, status: guest.status, lastKeycardIssuedAt: guest.lastKeycardIssuedAt || null, keycardIssueCount: guest.keycardIssueCount || 0 };
     },
     context(receiptToken) {
       prune(); const receipt = typeof receiptToken === 'string' ? receipts.get(receiptToken) : null;
       if (!receipt) return '';
       const guest = receipt.guest;
-      return `${receipt.context} CURRENT VERIFIED GUEST: first name ${guest.first_name}. Address this guest warmly by first name when natural, without repeating it in every reply. Current stay status: ${guest.status}. Observed check-in time: ${guest.checkedInAt || 'exact time not recorded; CSV date ' + guest.check_in}. Observed check-out time: ${guest.checkedOutAt || 'not recorded'}. Most recent demo keycard issued: ${guest.lastKeycardIssuedAt || 'none recorded'}; count: ${guest.keycardIssueCount || 0}. This memory is not authorization to issue another card. If checked_out, deny room access and direct to reception. Ask what happened to the previous card; any replacement requires fresh staged verification. Do not disclose passport, card digits, surname or room assignment.`;
+      return `${receipt.context} CURRENT VERIFIED GUEST: first name ${guest.first_name}. Address this guest warmly by first name when natural, without repeating it in every reply. Current stay status: ${guest.status}. Own room: ${guest.room_number}; class: ${guest.room_class}; floor: ${guest.floor}; turn ${guest.elevatorSide} after leaving the elevator. Share these directions only with this guest during an active stay. Observed check-in time: ${guest.checkedInAt || 'exact time not recorded'}. Observed check-out time: ${guest.checkedOutAt || 'not recorded'}. Most recent keycard issued: ${guest.lastKeycardIssuedAt || 'none recorded'}; count: ${guest.keycardIssueCount || 0}. This memory is not authorization to issue another card. If checked_out, deny room access and direct to reception. Ask what happened to the previous card; any replacement requires fresh staged verification. Do not disclose passport or card digits. You may guide this authenticated guest to their own room.`;
     },
   };
 }
