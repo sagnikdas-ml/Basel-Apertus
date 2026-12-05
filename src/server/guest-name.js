@@ -4,6 +4,7 @@ const title = value => value[0].toLocaleUpperCase() + value.slice(1).toLocaleLow
 // Parse only names and explicit spelling, locally. Never store the STT sentence
 // (labels, fillers, and repeated pronunciation) as the guest's display name.
 export function parseGuestName(text) {
+  if (/\b(?:i am|i'm)\s+(?:new\b|here\b|visiting\b|interested\b|from\b|looking\b|having\b|not\b|ready\b|happy\b|hungry\b|thirsty\b|tired\b|fine\b|good\b|confused\b|upset\b|staying\b|back\b)/i.test(text)) return null;
   if (typeof text !== 'string' || text.length > 1000) return null;
   let hasSpelling = /\bspell(?:ed|ing)?\b/i.test(text);
   const collapse = value => {

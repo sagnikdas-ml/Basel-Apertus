@@ -8,7 +8,7 @@ test('ID-first checkin accepts spelled name, assigns room, recovers key and rele
   const desk = createFrontDesk([]), context = {};
   assert.equal(advanceSessionCheckin(context, 'check in', null, desk).stage, 'passport');
   assert.equal(advanceSessionCheckin(context, 'RRW112B', { number: 'RRW112B', name: 'Bass Praq' }, desk).stage, 'full_name');
-  assert.equal(advanceSessionCheckin(context, 'My name is John Smith', null, desk).stage, 'spelling');
+  assert.equal(advanceSessionCheckin(context, 'no', null, desk).stage, 'full_name');
   const result = advanceSessionCheckin(context, 'J O H N, S M I T H', null, desk);
   assert.ok(result.completed.keycard);
   const guest = desk.guestSession(result.receiptToken);
@@ -39,7 +39,7 @@ test('the logged repeated spelling is stored and addressed as a natural name',()
  const desk=createFrontDesk([]), context={};
  advanceSessionCheckin(context,'Check in',null,desk);
  advanceSessionCheckin(context,'TESTNAME1',{number:'TESTNAME1',name:'Other Name'},desk);
- assert.equal(advanceSessionCheckin(context,'My name is Sagnik Das',null,desk).stage,'spelling');
+ assert.equal(advanceSessionCheckin(context,'no',null,desk).stage,'full_name');
  const done=advanceSessionCheckin(context,'S-A-G-N-I-K Sagnik. D-A-S Das.',null,desk);
  assert.match(done.reply,/Welcome, Sagnik Das\./);
  const guest=desk.guestSession(done.receiptToken);assert.equal(guest.firstName,'Sagnik');assert.equal(guest.lastName,'Das');
@@ -53,4 +53,17 @@ test('already-spelled answers are accepted once, and separate name turns are com
   else answer=advanceSessionCheckin(context,'My first name is S-A-G-N-I-K, Sagnik, and my last name is D-A-S, Das.',null,desk);
   assert.ok(answer.completed);assert.match(answer.reply,/Welcome, Sagnik Das\./);
  }
+});
+
+test('a readable ID name needs only confirmation and a clear correction needs no spelling',()=>{
+ for(const answer of ['Yes, that is correct','No, my name is Ana Maria']){
+  const desk=createFrontDesk([]),context={};advanceSessionCheckin(context,'Check in',null,desk);
+  const question=advanceSessionCheckin(context,'IDNAME123',{number:'IDNAME123',name:'Alex Demo'},desk);assert.match(question.question,/Alex Demo.*May I use that name/);
+  const done=advanceSessionCheckin(context,answer,null,desk);assert.ok(done.completed);assert.match(done.reply,answer.startsWith('Yes')?/Welcome, Alex Demo/:/Welcome, Ana Maria/);
+ }
+});
+test('missing OCR name asks once and accepts a clear full name',()=>{
+ const desk=createFrontDesk([]),context={};advanceSessionCheckin(context,'Check in',null,desk);
+ assert.match(advanceSessionCheckin(context,'IDNAME124',{number:'IDNAME124',name:''},desk).question,/full name/);
+ assert.ok(advanceSessionCheckin(context,'My name is Ana Maria',null,desk).completed);
 });

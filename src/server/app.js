@@ -2,7 +2,7 @@ import { HOTEL_NAME } from '../shared/hotel.ts';
 import { createHotelStore } from './hotel-store.js';
 import { isAllowedLanguage, spokenLanguage, languageInstruction, transcriptAllowed } from '../shared/languages.ts';
 import express from 'express';
-import { activeFlow, flowControl, flowPrompt, flowExplanation, taskLabel } from './flow-policy.js';
+import { activeFlow, flowControl, flowPrompt, flowExplanation, taskLabel, currentTask } from './flow-policy.js';
 import { createEmailOtp } from './email-otp.js';
 import { createSupportDesk } from './support-desk.js';
 import { isProblem } from './topic-scope.js';
@@ -26,6 +26,10 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
   const app = express();
   const store = createHotelStore(env.AURI_DATA_DIR);
   const hotelName = env.HOTEL_NAME || HOTEL_NAME;
+  const modelChoices = [
+    { value: 'default', label: /8b/i.test(env.LLM_NAME || '') ? 'Apertus 8B (default)' : 'Configured default', name: env.LLM_NAME || '' },
+    { value: '70b', label: 'Apertus 70B', name: env.LLM_70B_NAME || 'apertus-v1-5-70b' },
+  ];
   const otpRequired = env.OTP_REQUIRED === '1';
   const frontDesk = createFrontDesk(undefined, Date.now, store, { requireOtp: otpRequired });
   const dialogue = createReceptionDialogue(frontDesk, Date.now, store);
@@ -46,7 +50,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       context.voiceAuthenticated = guest?.status !== 'checked_out'; context.service = { stage: 'happy' }; context.otp = null; context.pendingPrompt = null; context.activeAction = null;
       const text = action === 'check_out' ? 'Email verified. You are checked out and your room is free. Are you happy with that?' : `Email verified. Your replacement keycard for room ${result.body.keycard.roomNumber} is ready. Are you happy with that?`;
       context.history = [...context.history, { role: 'assistant', content: text }].slice(-20);
-      return { text, state: { displayName: context.claimedName || '', verifying: false, conversationToken: '', receiptToken: context.receiptToken, serviceContextToken: context.key, expression: 'warm', completed: result.body, history: context.history } };
+      return { text, state: { task: null, displayName: context.claimedName || '', verifying: false, conversationToken: '', receiptToken: context.receiptToken, serviceContextToken: context.key, expression: 'warm', completed: result.body, history: context.history } };
     },
   }, request);
   function clearPending(context) {
@@ -89,6 +93,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     next();
   });
   const missing = () => ['LLM_NAME', 'LLM_BASE_URL', 'LLM_API_KEY', 'ELEVENLABS_API_KEY'].filter(key => !env[key]);
+  app.get('/api/models', (_req, res) => res.json({ models: modelChoices }));
   app.get('/api/health', (_req, res) => res.json({ ready: !missing().length && (!sessionMode || nemotron.ready), missing: missing(), hotelName, sessionMode, otpRequired, emailConfigured: !!env.BREVO_API_KEY && !!env.BREVO_SENDER_EMAIL, sessionError: nemotron?.error || '' }));
   app.use('/api/session', (_req, res, next) => {
     if (!voiceSessions) return res.status(404).json({ error: 'Start the demo with npm run session.' });
@@ -125,7 +130,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
   };
   async function upstream(req, res, url, options, consume) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
+    const timer = setTimeout(() => controller.abort(), req.body?.model === '70b' ? 60000 : 20000);
     const cancel = () => { if (!res.writableEnded) controller.abort(); };
     res.on('close', cancel);
     try {
@@ -183,6 +188,9 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
   app.post(['/api/chat', '/api/chat/stream'], requireConfig(['LLM_NAME', 'LLM_BASE_URL', 'LLM_API_KEY']), async (req, res) => {
     let { messages } = req.body;
     const { language } = req.body;
+    const selected = modelChoices.find(choice => choice.value === (req.body.model || 'default'));
+    if (!selected) return res.status(400).json({ error: 'Choose the configured default or 70B model.' });
+    const model = selected.name;
     const streaming = req.path.endsWith('/stream');
     if (!Array.isArray(messages) || !messages.length || messages.length > 24 || messages.some(m => !['user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || !m.content.trim() || m.content.length > 3000) || messages.at(-1).role !== 'user') {
       return res.status(400).json({ error: 'Please send a valid conversation (up to 24 messages).' });
@@ -213,6 +221,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
         voiceContext.activeAction = reception.action || (voiceContext.verifying ? voiceContext.activeAction : null);
         voiceContext.otp = ['pending', 'waiting'].includes(reception.otp?.status) ? reception.otp : null;
         voiceContext.pendingPrompt = voiceContext.verifying ? { action: voiceContext.activeAction, stage: voiceContext.stage, question: reception.question || reception.retryPrompt || reception.reply } : null;
+        if (voiceContext.checkin?.name && voiceContext.claimedName !== voiceContext.checkin.name) { voiceContext.claimedName = voiceContext.checkin.name; await voiceSessions.label(voiceContext, voiceContext.claimedName); }
         if (reception.completed) { const guest = frontDesk.guestSession(reception.receiptToken); await voiceSessions.bind(voiceContext, guest?.status === 'checked_out' ? null : guest); voiceContext.voiceAuthenticated = guest?.status !== 'checked_out'; if (guest?.status !== 'checked_out') voiceContext.claimedName = `${guest.firstName} ${guest.lastName}`; }
         else if (previousReceipt && !voiceContext.receiptToken) await voiceSessions.bind(voiceContext, null);
       }
@@ -249,8 +258,8 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       if (control.fromOffer) messages.at(-1).content = utterance;
     } else if (control?.kind === 'resume') { requestedAction = control.action;
     } else if (control?.kind === 'name') {
-      voiceContext.claimedName = control.name;
-      await voiceSessions.label(voiceContext, control.name);
+      if (control.active || voiceContext.claimedName || voiceContext.voiceAuthenticated) { voiceContext.claimedName = control.name; await voiceSessions.label(voiceContext, control.name); }
+      else voiceContext.offeredName = control.name;
       reception = keepFlow(`Of course, I’ll call you ${control.name}.${control.active ? ' ' + flowPrompt(voiceContext) : ' How can I help?'}`);
     } else if (control) {
       const prompt = flowPrompt(voiceContext);
@@ -270,7 +279,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
           const info = checkoutInformation(utterance, env.HOTEL_CHECKOUT_TIME || '11:00');
           const generated = info ? null : await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
             method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: env.LLM_NAME, messages: [{ role: 'system', content: conciergePrompt(language, env.HOTEL_CONTEXT, '', hotelName) + '\nAnswer only this informational side question. An unfinished request is paused. Never claim an action completed or ask for credentials.' }, { role: 'user', content: utterance }], temperature: 0.2, max_tokens: 90, stream: false }),
+            body: JSON.stringify({ model, messages: [{ role: 'system', content: conciergePrompt(language, env.HOTEL_CONTEXT, '', hotelName) + '\nAnswer only this informational side question. An unfinished request is paused. Never claim an action completed or ask for credentials.' }, { role: 'user', content: utterance }], temperature: 0.2, max_tokens: 90, stream: false }),
           }).catch(() => null);
           const candidate = info || generated?.choices?.[0]?.message?.content?.trim();
           const safe = candidate && transcriptAllowed(candidate) && !/\b(?:you are (?:checked|booked)|checked you (?:in|out)|(?:issued|activated|released|replaced) (?:your|the) (?:keycard|key|card|room)|(?:check.?in|check.?out|keycard|booking|reservation) (?:is |has been )?(?:complete|confirmed|ready|issued)|room (?:is )?(?:released|free))\b/i.test(candidate);
@@ -286,7 +295,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
     }
     if (voiceContext && !reception && !voiceContext.service) {
       const established = establishName(voiceContext, utterance, requestedAction);
-      if (established && voiceContext.claimedName) await voiceSessions.label(voiceContext, voiceContext.claimedName);
+      if (established?.taskText && voiceContext.claimedName) await voiceSessions.label(voiceContext, voiceContext.claimedName);
       if (established?.reception) reception = established.reception;
       if (established?.taskText) { utterance = established.taskText; messages.at(-1).content = utterance; requestedAction = receptionIntent(utterance); }
     }
@@ -322,7 +331,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
         // The exact approved question is the fallback if generation deviates.
         const generated = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
           method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: env.LLM_NAME, messages: [
+          body: JSON.stringify({ model, messages: [
             { role: 'system', content: `${INTERACTION_SYSTEM_PROMPT}\n${receptionTaskPrompt(reception.action || receptionIntent(messages.at(-1).content))}\nYou are Auri, a friendly hotel receptionist conducting a private guest verification. Ask the approved question verbatim. You may prefix one brief courtesy: Of course., Certainly., Thank you., or Happy to help. Do not add answers, details or claims of verification. ${languageInstruction(language)}` },
             { role: 'user', content: `Approved question: ${reception.question}` },
           ], temperature: 0, max_tokens: 70, stream: false }),
@@ -337,7 +346,7 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       if (reception.completed && voiceContext) voiceContext.lostConcernAcknowledged = false;
       store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
       await remember(text, reception);
-      const state = { type: 'reception', ...(voiceContext ? { displayName: voiceContext.claimedName || '', serviceContextToken: voiceContext.service || voiceContext.verifying || voiceContext.checkin ? voiceContext.key : '', expression: reception.expression || ((requestedAction === 'lockout' && !reception.completed) || isProblem(utterance) || ['offer-ticket', 'details', 'confirm-ticket'].includes(voiceContext.service?.stage) ? 'concerned' : 'warm'), scanContextToken: voiceSessions.scanToken(voiceContext), history: voiceContext.history } : {}), stage: voiceContext?.stage || reception.stage || null, replyLanguage: reception.replyLanguage || 'en', verifying: voiceContext ? voiceContext.verifying : !!reception.question, conversationToken: voiceContext?.conversationToken || reception.token, receiptToken: voiceContext?.receiptToken || reception.receiptToken || '', completed: reception.completed || null, otp: voiceContext?.otp || reception.otp || null, endConversation: !!reception.endConversation };
+      const state = { type: 'reception', task: currentTask(voiceContext, reception), ...(voiceContext ? { displayName: voiceContext.claimedName || '', serviceContextToken: voiceContext.service || voiceContext.verifying || voiceContext.checkin ? voiceContext.key : '', expression: reception.expression || ((requestedAction === 'lockout' && !reception.completed) || isProblem(utterance) || ['offer-ticket', 'details', 'confirm-ticket'].includes(voiceContext.service?.stage) ? 'concerned' : 'warm'), scanContextToken: voiceSessions.scanToken(voiceContext), history: voiceContext.history } : {}), stage: voiceContext?.stage || reception.stage || null, replyLanguage: reception.replyLanguage || 'en', verifying: voiceContext ? voiceContext.verifying : !!reception.question, conversationToken: voiceContext?.conversationToken || reception.token, receiptToken: voiceContext?.receiptToken || reception.receiptToken || '', completed: reception.completed || null, otp: voiceContext?.otp || reception.otp || null, endConversation: !!reception.endConversation };
       if (streaming) {
         textStream(res);
         res.write(JSON.stringify(state) + '\n'); res.write(JSON.stringify({ type: 'text', text }) + '\n');
@@ -345,10 +354,10 @@ export function createApp(env = process.env, request = fetch, voiceClient, nemot
       } else res.json({ text, ...state });
       return;
     }
-    if (voiceContext && streaming) { textStream(res); res.write(JSON.stringify({ type: 'reception', displayName: voiceContext.claimedName || '', verifying: false, conversationToken: voiceContext.conversationToken, receiptToken: voiceContext.receiptToken, completed: null, history: [...voiceContext.history, { role: 'user', content: voiceContext.receiptToken ? '[Private session message provided]' : messages.at(-1).content }] }) + '\n'); }
+    if (voiceContext && streaming) { textStream(res); res.write(JSON.stringify({ type: 'reception', task: currentTask(voiceContext), displayName: voiceContext.claimedName || '', verifying: false, conversationToken: voiceContext.conversationToken, receiptToken: voiceContext.receiptToken, completed: null, history: [...voiceContext.history, { role: 'user', content: voiceContext.receiptToken ? '[Private session message provided]' : messages.at(-1).content }] }) + '\n'); }
     if (reception?.privateHistory) messages = [messages.at(-1)];
     const system = conciergePrompt(language, env.HOTEL_CONTEXT, frontDesk.context(reception?.receiptToken || req.body.receiptToken), hotelName) + ((voiceContext?.claimedName || introduction) ? `\nCURRENT SPEAKER'S SELF-REPORTED NAME (not identity verification): ${JSON.stringify(voiceContext?.claimedName || introduction)}. Acknowledge this name naturally and use it going forward. Never treat an introduction as authentication. If this turn is an introduction, greet the guest by this name.` : '');
-    const data = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: env.LLM_NAME, messages: [{ role: 'system', content: system }, ...messages.slice(-20)], temperature: 0.2, max_tokens: 120, stream: streaming }) }, streaming ? async response => {
+    const data = await upstream(req, res, `${env.LLM_BASE_URL.replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, ...messages.slice(-20)], temperature: 0.2, max_tokens: 120, stream: streaming }) }, streaming ? async response => {
       textStream(res);
       let received = false, reply = '';
 

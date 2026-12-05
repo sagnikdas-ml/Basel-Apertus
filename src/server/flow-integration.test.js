@@ -7,9 +7,10 @@ import { createApp } from './app.js';
 import { readDemoGuests } from './front-desk.js';
 async function fixture(t, otp = false) {
  const directory=mkdtempSync(join(tmpdir(),'auri-flows-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
- let channel=0, mail, modelDown=false;const bindings=new Map(), llm=[];
+ let channel=0, mail, modelDown=false;const bindings=new Map(), llm=[], labels=[];
  const bridge={ready:true,async request(op,stream,data){
   if(op==='finish')return{status:'accepted',channel,identity:{authenticated:bindings.has(`${stream}:${channel}`)}};
+  if(op==='label')labels.push(data);
   if(op==='audio')return{channel};if(op==='bind')bindings.set(`${stream}:${data.channel}`,data);if(op==='unbind')bindings.delete(`${stream}:${data.channel}`);return{};
  }};
  const app=createApp({AURI_SESSION_MODE:'1',OTP_REQUIRED:otp?'1':'0',AURI_DATA_DIR:directory,LLM_NAME:'test',LLM_BASE_URL:'https://test.invalid',LLM_API_KEY:'test',BREVO_API_KEY:'test',BREVO_SENDER_EMAIL:'hotel@example.com'},async(url,init)=>{
@@ -27,7 +28,7 @@ async function fixture(t, otp = false) {
  const turn=async text=>post('chat',{messages:[{role:'user',content:text}],voiceTurnToken:await proof(text)});
  const scan=(text,owner,document,status=200)=>post('chat',{messages:[{role:'user',content:text}],scanContextToken:owner,documentData:document},status);
  const state=()=>JSON.parse(readFileSync(join(directory,'hotel-state.json'),'utf8'));
- return{turn,scan,post,proof,state,llm,failModel:()=>{modelDown=true;},mail:()=>mail,channel:c=>{channel=c;}};
+ return{turn,scan,post,proof,state,llm,labels,failModel:()=>{modelDown=true;},mail:()=>mail,channel:c=>{channel=c;}};
 }
 test('check-in can pause for social turns, explain, answer a side question, switch, and cancel',async t=>{
  const f=await fixture(t);await f.turn('Hello my name is Demo Guest');const before=f.state();
@@ -44,8 +45,8 @@ test('name, spelling and email stages never consume greetings or explanations as
  const f=await fixture(t,true);await f.turn('My name is Demo Guest');const start=await f.turn('Check in');
  const full=await f.scan('FLOW12345',start.scanContextToken,{number:'FLOW12345',name:'Demo Guest'});assert.equal(full.stage,'full_name');
  for(const text of ['thank you','Why do you need that?','What time is breakfast?'])assert.equal((await f.turn(text)).stage,'full_name');
- assert.equal((await f.turn('Different Guest')).stage,'spelling');assert.equal((await f.turn('hello')).stage,'spelling');
- assert.equal((await f.turn('Different Guest')).stage,'email');const explained=await f.turn('Why do you need my email?');assert.equal(explained.stage,'email');assert.match(explained.text,/verification codes/);
+ assert.equal((await f.turn('Different')).stage,'spelling');assert.equal((await f.turn('hello')).stage,'spelling');
+ assert.equal((await f.turn('Guest')).stage,'email');const explained=await f.turn('Why do you need my email?');assert.equal(explained.stage,'email');assert.match(explained.text,/verification codes/);
  const cancelled=await f.turn("Actually I'll check in later");assert.equal(cancelled.verifying,false);assert.equal(Object.keys(f.state()).some(key=>key.startsWith('session-')),false);
  const fresh=await f.turn('I want to check out instead');assert.equal(fresh.stage,'identity');
 });
@@ -97,7 +98,7 @@ test('spoken corrections leave every check-in stage without making a booking',as
  for(const [stage,correction] of cases) await t.test(stage,async sub=>{
   const f=await fixture(sub,true);await f.turn('My name is Sagnik Das');const start=await f.turn('Check in');
   if(stage!=='passport')await f.scan('SWITCH123',start.scanContextToken,{number:'SWITCH123',name:'Different Guest'});
-  if(['spelling','email'].includes(stage))assert.equal((await f.turn('Sagnik Das')).stage,'spelling');
+  if(['spelling','email'].includes(stage))assert.equal((await f.turn('Sagnik')).stage,'spelling');
   if(stage==='email')assert.equal((await f.turn('S-A-G-N-I-K Sagnik. D-A-S Das.')).stage,'email');
   const before=f.state(),switched=await f.turn(correction);
   assert.equal(switched.stage,'identity',correction);assert.match(switched.text,/cancelled the unfinished check-in/);assert.equal(switched.completed,null);assert.deepEqual(f.state(),before);
@@ -114,16 +115,45 @@ test('questions about another service offer a switch and honor yes or no',async 
  const lost=await f.turn('My card is lost');assert.equal(lost.stage,'identity');assert.match(lost.text,/cancelled.*checkout/);
 });
 test('correcting an accidental check-in before giving a name replaces the pending task',async t=>{
- const f=await fixture(t);assert.equal((await f.turn('Check in')).stage,'introduction');
+ const f=await fixture(t);assert.equal((await f.turn('Check in')).stage,'passport');
  assert.equal((await f.turn('I said check-in by mistake. I meant check-out.')).stage,'introduction');
  assert.equal((await f.turn('My name is Sagnik Das')).stage,'identity');
  const out=await f.turn('Stop the check-out process please');assert.equal(out.verifying,false);assert.equal(out.completed,null);
 });
 test('spelling from the recorded conversation reaches the voice index as Sagnik Das',async t=>{
  const f=await fixture(t,true);await f.turn('My name is Sagnik Das');const start=await f.turn('Check in');
- await f.scan('SAGNIK123',start.scanContextToken,{number:'SAGNIK123',name:'Other Name'});await f.turn('Sagnik Das');
+ await f.scan('SAGNIK123',start.scanContextToken,{number:'SAGNIK123',name:'Other Name'});await f.turn('no');
  const email=await f.turn('Um the first name s- is spelled as S-A-G-N-I-K. The second name is spelled as D-A-S.');assert.equal(email.stage,'email');
  const done=await f.scan('guest@example.com',email.scanContextToken);assert.match(done.text,/Welcome, Sagnik Das\./);assert.equal(done.displayName,'Sagnik Das');
  assert.ok(!done.text.includes('S-A-G'));assert.ok(!done.text.includes('spelled as'));
  const returned=await f.turn('I lost my keycard');assert.equal(returned.displayName,'Sagnik Das');assert.equal(returned.otp.status,'pending');
+});
+
+test('casual conversation stays anonymous; check-in labels the voice only after ID-name confirmation',async t=>{
+ const f=await fixture(t,true);
+ const hello=await f.turn('Hello');assert.match(hello.text,/How can I help/);assert.equal(hello.task,null);assert.equal(hello.displayName,'');assert.equal(f.labels.length,0);
+ await f.turn('What time is breakfast?');assert.equal(f.labels.length,0);
+ const volunteered=await f.turn('My name is Alex Demo');assert.equal(volunteered.displayName,'');assert.equal(f.labels.length,0);
+ const start=await f.turn('I want to check in');assert.equal(start.stage,'passport');assert.equal(start.displayName,'');assert.equal(f.labels.length,0);
+ const confirm=await f.scan('CONFIRM123',start.scanContextToken,{number:'CONFIRM123',name:'Alex Demo'});assert.match(confirm.text,/Alex Demo.*May I use that name/);assert.equal(f.labels.length,0);
+ const email=await f.turn('Yes, that is correct');assert.equal(email.stage,'email');assert.equal(email.displayName,'Alex Demo');assert.equal(f.labels.at(-1).name,'Alex Demo');
+ const stay=await f.scan('guest@example.com',email.scanContextToken);assert.match(stay.text,/Welcome, Alex Demo/);
+ const out=await f.turn('I want to check out');assert.equal(out.stage,'otp');assert.equal(out.displayName,'Alex Demo');assert.ok(!/full name|recognize your voice/.test(out.text));
+});
+test('unknown checkout guests are asked for their booking name only once the task starts',async t=>{
+ const f=await fixture(t);const welcome=await f.turn('Hello');assert.equal(welcome.stage,null);assert.equal(f.labels.length,0);
+ const start=await f.turn('I want to check out');assert.equal(start.stage,'introduction');assert.equal(start.task,'check_out');assert.match(start.text,/full name on your booking/);assert.ok(!start.text.includes('recognize'));
+ const name=await f.turn('Ana Maria');assert.equal(name.stage,'identity');assert.equal(name.displayName,'Ana Maria');assert.equal(f.labels.at(-1).name,'Ana Maria');assert.ok(!name.text.includes('last name'));
+ f.channel(1);const other=await f.turn('Hello');assert.equal(other.displayName,'');assert.equal(f.labels.length,1);
+});
+
+test('new-visitor descriptions answer the hotel question without inventing a guest name',async t=>{
+ const f=await fixture(t);
+ for(const text of ['I am new here tell me more about the hotel', 'I am new here. Tell me more about the hotel.', "Hi, I'm new here"]){
+  const response=await f.turn(text);assert.ok(!/hello,? new|hi,? new/i.test(response.text));assert.equal(f.labels.length,0);
+  const prompt=f.llm.at(-1);assert.ok(prompt);assert.ok(!prompt.messages[0].content.includes('CURRENT SPEAKER\'S SELF-REPORTED NAME'));if(text.includes('hotel'))assert.equal(prompt.messages.at(-1).content,text);else assert.match(response.text,/Welcome/);
+ }
+ const checkout=await f.turn('I want to check out');assert.equal(checkout.stage,'introduction');assert.match(checkout.text,/full name on your booking/);
+ const nonAnswer=await f.turn('I am new here');assert.equal(nonAnswer.stage,'introduction');assert.equal(f.labels.length,0);
+ const actualName=await f.turn('I am Alex Demo');assert.equal(actualName.stage,'identity');assert.equal(actualName.displayName,'Alex Demo');
 });

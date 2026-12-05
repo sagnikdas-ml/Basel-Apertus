@@ -335,9 +335,9 @@ All Hack Apertus projects are open-sourced. Please check our Terms & Conditions 
 
 ## Updated reception demo
 
-In `npm run session`, check-in starts with a passport/Swiss ID scan, then asks for
-the full name. A mismatch (or missing OCR name) requests spelling; the supplied
-name becomes the guest's name. The backend allocates an available demo room and
+In `npm run session`, check-in starts with a passport/Swiss ID scan, then confirms
+the readable ID name with a short yes/no question. A missing or corrected OCR name
+is requested once; spelling is needed only for an unclear or incomplete answer. The backend allocates an available demo room and
 binds the voice to that guest in the runtime NumPy index. New demo guest records
 and scanned document numbers are runtime-only.
 
@@ -363,10 +363,12 @@ set `HOTEL_CHECKOUT_TIME` to a confirmed time.
 Apertus (uses provider credits). Inspect replies manually: these probes and
 regression tests improve coverage but do not establish jailbreak immunity.
 
-New speakers are greeted by name before choosing a reception task. The UI only
-shows the current established name, clearing it at the start of new speech.
-Names collected at introduction are provisional NumPy labels, not completed
-check-in authentication. Mouth animation uses subtle closed/slightly-open poses.
+New speakers receive a neutral welcome and an offer of help, without a name
+request or a statement that their voice is unknown. Names are established within
+a reception task: a confirmed ID name for check-in, or a booking name for an
+unrecognized checkout/lost-card guest. Optional introductions are acknowledged
+without labeling the voice before a task. The UI shows only the current
+established name. A provisional NumPy name label does not authenticate a stay. Mouth animation uses subtle closed/slightly-open poses.
 
 ## Booking references
 
@@ -467,3 +469,10 @@ code; a mail cooldown keeps the new request open with a spoken “try again” p
 Stale scanner submissions cannot carry a document across a task switch. Apertus
 answers public side questions without receiving private verification history;
 room changes and card issuance remain backend-controlled.
+
+For a model comparison, type `/70b` into the message field to open the hidden
+model selector. Choose the configured default (8B) or Apertus 70B and apply it,
+then resume the microphone. The control appears only through this command; the
+choice lasts for the current page session and does not reset guest workflows.
+Both models use the same API endpoint and server-side credentials. The larger
+model ID defaults to `apertus-v1-5-70b` and can be overridden with `LLM_70B_NAME`.

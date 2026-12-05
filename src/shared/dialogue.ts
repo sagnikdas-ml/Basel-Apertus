@@ -41,7 +41,7 @@ export function mentionedTask(text: string): ReceptionTask | '' {
 }
 export function switchConsent(text: string): 'yes' | 'no' | '' {
   const value = clean(text).replace(/(?: (?:please|thanks|thank you))+$/, '');
-  if (/^(?:yes|yes please|sure|okay|ok|go ahead|yes go ahead|yes switch|yes switch please)$/.test(value)) return 'yes';
+  if (/^(?:yes|yes please|sure|okay|ok|go ahead|yes go ahead|yes switch|yes switch please|yes it is|yes (?:that.s|that is) (?:correct|right|me)|correct|that.s correct)$/.test(value)) return 'yes';
   if (/^(?:no|nope|no thanks|no thank you|keep (?:the )?(?:check in|check out)|continue (?:the )?(?:check in|check out))$/.test(value)) return 'no';
   return '';
 }

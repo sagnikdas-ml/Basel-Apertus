@@ -18,11 +18,13 @@ export function checkoutInformation(text, configuredTime = '') {
   return '';
 }
 
+// 'I am new here' describes the guest; only explicit naming cues label a name.
+// Answers to a task's name question are parsed separately by parseGuestName.
 export function introducedName(text) {
   if (interactionGuard(text)) return '';
-  const match = text.match(/\b(?:my (?:full )?name is|i am|i'm|mein name ist|ich heiße|ich heisse|je m'appelle|mi chiamo)\s+([\p{L}\p{M}][\p{L}\p{M} '’\-]{1,100})/iu);
+  const match = text.match(/\b(?:my (?:full )?name is|i am called|i'm called|you can call me|call me|mein name ist|ich heiße|ich heisse|je m'appelle|mi chiamo)\s+([\p{L}\p{M}][\p{L}\p{M} '’\-]{1,100})/iu);
   if (!match) return '';
-  const name = match[1].split(/\s+(?:and|und|et|i want|i need|i would|i lost|i forgot|i am|i'm|please)\b/i)[0].trim();
+  const name = match[1].split(/\s+(?:and|und|et|i want|i need|i would|i lost|i forgot|i am|i'm|please|tell me|can you|could you)\b/i)[0].trim();
   if (/^(?:having|experiencing|unhappy|dissatisfied|disappointed|upset|back|here|ready|lost|locked|leaving|checking|booking|looking|trying|not|already|verified|authenticated|the|a|an|going|staying|sorry|fine|good|tired|happy|hungry|thirsty)\b/i.test(name)) return '';
   return name.split(/\s+/).length <= 5 ? name : '';
 }

@@ -10,6 +10,7 @@ export function activeFlow(context) {
 export function flowControl(context, text, requestedAction) {
   const active = activeFlow(context);
   if (cancelRequest(text)) return { kind: 'cancel', active };
+  if (context?.checkin?.confirmIdName && (switchConsent(text) || preferredName(text))) return null;
   const name = preferredName(text);
   if (name) return { kind: 'name', name, active };
   if (!active) return null;
@@ -31,14 +32,14 @@ export function flowPrompt(context) {
     card: 'What are the last four digits of the card used for your booking?',
     otp_wait: 'Say try again when you are ready to request a new code, or choose another service.',
     otp: 'Please say the six-digit code from your email, one digit at a time.',
-    introduction: 'What is your name?',
+    introduction: 'What is the full name on your booking?',
   })[activeFlow(context)?.stage] || 'Would you like to check in, check out, or replace a lost card?';
 }
 export function flowExplanation(context, missing = false) {
   const stage = activeFlow(context)?.stage;
   const explanations = {
     passport: missing ? 'You can use a Swiss ID instead, or type the document number if you have it. I cannot skip the document check.' : 'The document helps match this request to your booking. You can scan it or type its number.',
-    full_name: 'I am checking how you would like your full name recorded against the ID.',
+    full_name: 'I can use the name read from your ID. Please confirm it or tell me a correction.',
     spelling: 'The ID and spoken name differed. Spelling your name lets me use your preferred spelling.',
     email: 'Your email receives the verification codes for checkout and replacement keys. Please use an address you can access.',
     identity: 'Your room or booking reference and surname help me locate the right stay without sharing other guests’ details.',
@@ -48,4 +49,14 @@ export function flowExplanation(context, missing = false) {
     introduction: 'Your name helps me address you naturally; it does not replace identity verification.',
   };
   return `${explanations[stage] || 'I will guide you one step at a time.'} Your request is still open; you can cancel or choose another service.`;
+}
+
+// Public UI state: expose the current service, never private verification data.
+export function currentTask(context, reception) {
+  const active = activeFlow(context);
+  if (active) return active.action;
+  if (context?.service?.type === 'cancel') return 'cancel_booking';
+  if (['offer-ticket', 'details', 'confirm-ticket'].includes(context?.service?.stage)) return 'support';
+  if (!context && reception?.question) return reception.action || null;
+  return null;
 }

@@ -140,3 +140,12 @@ test('realtime STT issues a short-lived token without exposing the API key', asy
   const response = await post('realtime-token', { language: 'auto' });
   assert.deepEqual(await response.json(), { token: 'short-lived-token', model: 'scribe_v2_realtime' });
 });
+
+test('hidden model selection uses an allowlisted model on the same endpoint per request',async t=>{
+ const sent=[];const config={...env,LLM_NAME:'apertus-v1-5-8b'};
+ const {base,post}=await fixture(t,async(url,init)=>{sent.push({url,body:JSON.parse(init.body)});return Response.json({choices:[{message:{content:'Welcome to the hotel.'}}]});},undefined,config);
+ const options=await(await fetch(base+'/api/models')).json();assert.deepEqual(options.models.map(m=>m.value),['default','70b']);assert.ok(!JSON.stringify(options).includes(config.LLM_API_KEY));
+ for(const model of ['default','70b','default'])assert.equal((await post('chat',{model,messages:[{role:'user',content:'Tell me about the hotel'}]})).status,200);
+ assert.deepEqual(sent.map(s=>s.body.model),['apertus-v1-5-8b','apertus-v1-5-70b','apertus-v1-5-8b']);assert.ok(sent.every(s=>s.url===config.LLM_BASE_URL+'/chat/completions'));
+ assert.equal((await post('chat',{model:'unapproved-model',messages:[{role:'user',content:'Hello'}]})).status,400);assert.equal(sent.length,3);
+});

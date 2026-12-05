@@ -6,7 +6,7 @@ import { replyTokens } from './realtime';
 import { openLiveMicrophone } from './stt';
 import { VoiceSession } from './session';
 import type { LiveMicrophone } from './stt';
-import type { ReceptionState, OtpChallenge } from './realtime';
+import type { ReceptionState, OtpChallenge, CurrentTask, ModelChoice } from './realtime';
 export type Mood = 'idle' | 'listening' | 'thinking' | 'speaking' | 'happy' | 'confused' | 'goodbye';
 export type Message = { role: 'user' | 'assistant'; content: string };
 export const GREETING = hotelGreeting('en');
@@ -17,6 +17,10 @@ async function api(path: string, body: object | FormData, signal: AbortSignal) {
   return response;
 }
 export function useConcierge() {
+  const [model, setModel] = useState<ModelChoice>('default');
+  const modelRef = useRef<ModelChoice>('default');
+  const selectModel = (choice: ModelChoice) => { modelRef.current = choice; setModel(choice); };
+  const [task, setTask] = useState<CurrentTask | null>(null);
   const [expression, setExpression] = useState<'warm' | 'concerned'>('warm');
   const [mood, setMood] = useState<Mood>('idle');
   const [messages, setMessages] = useState<Message[]>([]);
@@ -111,6 +115,7 @@ export function useConcierge() {
     };
     const onReception = (state: ReceptionState) => {
       endConversation = !!state.endConversation;
+      setTask(state.task || null);
       pendingOtp.current = state.otp || null;
       if (state.expression) setExpression(state.expression);
       if (state.otp && !['pending', 'waiting'].includes(state.otp.status)) { continuous.current = false; setActive(false); }
@@ -120,7 +125,7 @@ export function useConcierge() {
       conversationToken.current = state.conversationToken; verifying.current = state.verifying;
       receptionReceipt.current = state.receiptToken || ''; setReceptionState(state);
     };
-    const tokens = replyTokens(next, language, signal, receptionReceipt.current, conversationToken.current, onReception, voiceTurnToken, scanContextToken, documentData, serviceContextToken);
+    const tokens = replyTokens(next, language, signal, receptionReceipt.current, conversationToken.current, onReception, voiceTurnToken, scanContextToken, documentData, serviceContextToken, modelRef.current);
     for await (const token of tokens) {
       if (signal.aborted) return;
       answer += token; pendingSpeech += token; setCaption(answer);
@@ -210,9 +215,9 @@ export function useConcierge() {
     try { await voiceSession.current.intent(action); await microphone(true); }
     catch (err) { setError(err instanceof Error ? err.message : 'Please try again.'); }
   };
-  const otpChange = (otp: OtpChallenge | null) => { pendingOtp.current = otp; setReceptionState(previous => previous ? { ...previous, otp } : previous); if (!otp) setCaption('Verification cancelled. No room action was completed.'); };
+  const otpChange = (otp: OtpChallenge | null) => { pendingOtp.current = otp; setReceptionState(previous => previous ? { ...previous, otp } : previous); if (!otp) { setTask(null); setCaption('Verification cancelled. No room action was completed.'); } };
   const otpResult = async ({ state, text }: { state: ReceptionState; text: string }) => {
-    cancel(); pendingOtp.current = null; setExpression(state.expression || 'warm'); setReceptionState(state); verifying.current = state.verifying; conversationToken.current = state.conversationToken; receptionReceipt.current = state.receiptToken;
+    cancel(); pendingOtp.current = null; setTask(state.task || null); setExpression(state.expression || 'warm'); setReceptionState(state); verifying.current = state.verifying; conversationToken.current = state.conversationToken; receptionReceipt.current = state.receiptToken;
     history.current = state.history || []; setMessages(history.current); setCaption(text); setHeard(''); setPersonName(state.displayName || ''); setError('');
     continuous.current = true; setActive(true);
     const signal = controller.current.signal;
@@ -247,7 +252,7 @@ export function useConcierge() {
     await send(language === 'de' ? 'Bitte bestätige das Ergebnis meiner Rezeptionsanfrage.' : 'Please confirm the result of my reception request.');
   };
   const stop = () => { continuous.current = false; cancel(); setActive(false); setMood('idle'); setCaption('I’m right here whenever you need me.'); };
-  const reset = () => { stop(); pendingOtp.current = null; setPersonName(''); if (sessionMode.current) void voiceSession.current.reset().catch(err => setError(err instanceof Error ? err.message : 'Could not reset the voice session.'));  history.current = []; receptionReceipt.current = ''; conversationToken.current = ''; verifying.current = false; setReceptionState(null); setMessages([]); setCaption(GREETING); greeted.current = false; setError(''); };
+  const reset = () => { stop(); setTask(null); pendingOtp.current = null; setPersonName(''); if (sessionMode.current) void voiceSession.current.reset().catch(err => setError(err instanceof Error ? err.message : 'Could not reset the voice session.'));  history.current = []; receptionReceipt.current = ''; conversationToken.current = ''; verifying.current = false; setReceptionState(null); setMessages([]); setCaption(GREETING); greeted.current = false; setError(''); };
   const toggleMute = () => { if (!muted) engine.current.stop(); setMuted(!muted); };
   // Start the hear → reply → hear loop once, as soon as services are ready.
   // Never silently restart after the 30-second idle stop or an explicit Stop.
@@ -258,5 +263,5 @@ export function useConcierge() {
     continuous.current = true; setActive(true);
     void listenRef.current();
   }, [health?.ready]);
-  return { mood, expression, messages, caption, heard, personName, error, health, language, setLanguage, muted, toggleMute, active, microphone, send, receptionState, otpResult, otpChange, receptionResult, receptionIntent, stop, reset, refresh, setError };
+  return { mood, expression, model, selectModel, task, messages, caption, heard, personName, error, health, language, setLanguage, muted, toggleMute, active, microphone, send, receptionState, otpResult, otpChange, receptionResult, receptionIntent, stop, reset, refresh, setError };
 }
