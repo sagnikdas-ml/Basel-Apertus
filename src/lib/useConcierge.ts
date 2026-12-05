@@ -1,3 +1,4 @@
+import { isOtpConversationControl } from '../shared/dialogue';
 import { hotelGreeting } from '../shared/hotel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioEngine } from './audio';
@@ -17,7 +18,6 @@ async function api(path: string, body: object | FormData, signal: AbortSignal) {
 }
 export function useConcierge() {
   const [expression, setExpression] = useState<'warm' | 'concerned'>('warm');
-  useEffect(() => { if (expression !== 'concerned') return; const timer = setTimeout(() => setExpression('warm'), 3000); return () => clearTimeout(timer); }, [expression]);
   const [mood, setMood] = useState<Mood>('idle');
   const [messages, setMessages] = useState<Message[]>([]);
   const [caption, setCaption] = useState(GREETING);
@@ -37,6 +37,7 @@ export function useConcierge() {
   const receptionReceipt = useRef('');
   const conversationToken = useRef('');
   const verifying = useRef(false);
+  const pendingOtp = useRef<OtpChallenge | null>(null);
   const [receptionState, setReceptionState] = useState<ReceptionState | null>(null);
   const continuous = useRef(false);
   const greeted = useRef(false);
@@ -82,9 +83,9 @@ export function useConcierge() {
     if (goodbye) { continuous.current = false; setActive(false); }
     if (continuous.current) await listenRef.current();
   };
-  const respond = async (text: string, signal: AbortSignal, voiceTurnToken = '', scanContextToken = '', documentData?: { number: string; name: string }) => {
-    if (sessionMode.current && !scanContextToken) { setPersonName(''); history.current = []; conversationToken.current = ''; receptionReceipt.current = ''; verifying.current = false; setReceptionState(null); }
-    setExpression(/lost.*key|forgot.*key|key.*(?:broken|not working|doesn.t work)|locked out/i.test(text) ? 'concerned' : 'warm');
+  const respond = async (text: string, signal: AbortSignal, voiceTurnToken = '', scanContextToken = '', documentData?: { number: string; name: string }, serviceContextToken = '') => {
+    if (sessionMode.current && !scanContextToken && !serviceContextToken) { setPersonName(''); history.current = []; conversationToken.current = ''; receptionReceipt.current = ''; verifying.current = false; setReceptionState(null); pendingOtp.current = null; }
+    setExpression(/problem|complain|unhappy|dissatisfied|disappointed|not happy|not satisfied|dirty|leak|noise|noisy|too (?:hot|cold)|no hot water|lost.*key|forgot.*key|key.*(?:broken|not working|doesn.t work)|locked out/i.test(text) ? 'concerned' : 'warm');
     setMood('thinking'); setCaption(text); setHeard(text);
     const previous = history.current;
     const next: Message[] = [...previous, { role: 'user' as const, content: text }].slice(-20);
@@ -110,14 +111,16 @@ export function useConcierge() {
     };
     const onReception = (state: ReceptionState) => {
       endConversation = !!state.endConversation;
-      if (state.otp) { continuous.current = false; setActive(false); }
+      pendingOtp.current = state.otp || null;
+      if (state.expression) setExpression(state.expression);
+      if (state.otp && !['pending', 'waiting'].includes(state.otp.status)) { continuous.current = false; setActive(false); }
       turnLanguage = state.replyLanguage || language;
       if (state.displayName !== undefined) setPersonName(state.displayName);
       if (state.history) { stored = state.history; history.current = stored; setMessages(stored); }
       conversationToken.current = state.conversationToken; verifying.current = state.verifying;
       receptionReceipt.current = state.receiptToken || ''; setReceptionState(state);
     };
-    const tokens = replyTokens(next, language, signal, receptionReceipt.current, conversationToken.current, onReception, voiceTurnToken, scanContextToken, documentData);
+    const tokens = replyTokens(next, language, signal, receptionReceipt.current, conversationToken.current, onReception, voiceTurnToken, scanContextToken, documentData, serviceContextToken);
     for await (const token of tokens) {
       if (signal.aborted) return;
       answer += token; pendingSpeech += token; setCaption(answer);
@@ -160,11 +163,12 @@ export function useConcierge() {
           setMood('listening'); setCaption(language === 'de' ? 'Ich höre zu.' : 'I’m listening.');
         },
         onSpeakerName: (name: string) => { if (!signal.aborted) setPersonName(name); },
-        onPartial: text => { if (!signal.aborted) { if (sessionMode.current && !text) setPersonName(''); setHeard(text); } },
+        onPartial: text => { if (!signal.aborted) { if (sessionMode.current && !text) setPersonName(''); setHeard(pendingOtp.current ? (text ? 'Verification code received' : '') : text); } },
         onFinal: (text: string, voiceTurnToken?: string) => {
           recorder.current = null;
           if (signal.aborted) return;
           if (!text) { continuous.current = false; setActive(false); setMood('idle'); setCaption('Listening stopped. Tap the microphone to try again.'); return; }
+          if (pendingOtp.current?.status === 'pending' && (!isOtpConversationControl(text) || /resend|send (?:it |the code )?again|new code/i.test(text))) { void respondOtp(text, voiceTurnToken || '').catch(err => fail(err, signal)); return; }
           void respond(text, signal, voiceTurnToken).catch(err => fail(err, signal));
         },
         onError: err => fail(err, signal),
@@ -195,30 +199,55 @@ export function useConcierge() {
   };
   const send = async (text: string, scanContextToken = '', documentData?: { number: string; name: string }) => {
     if (!text.trim()) return;
+    if (pendingOtp.current?.status === 'pending' && !isOtpConversationControl(text)) { setCaption('Please say the six-digit code, one digit at a time.'); await microphone(true); return; }
     if (!health?.ready) { setError('Add your API credentials in .env first. Open Connection details for setup.'); return; }
     automaticallyStarted.current = true; cancel(); continuous.current = true; setActive(true); setError(''); greeted.current = true;
     const signal = controller.current.signal;
-    try { await engine.current.unlock(); await respond(text.trim(), signal, '', scanContextToken, documentData); } catch (err) { fail(err, signal); }
+    try { await engine.current.unlock(); await respond(text.trim(), signal, '', scanContextToken, documentData, receptionState?.serviceContextToken || ''); } catch (err) { fail(err, signal); }
   };
   const receptionIntent = async (action: string) => {
     continuous.current = false; cancel();
     try { await voiceSession.current.intent(action); await microphone(true); }
     catch (err) { setError(err instanceof Error ? err.message : 'Please try again.'); }
   };
-  const otpChange = (otp: OtpChallenge | null) => setReceptionState(previous => previous ? { ...previous, otp } : previous);
+  const otpChange = (otp: OtpChallenge | null) => { pendingOtp.current = otp; setReceptionState(previous => previous ? { ...previous, otp } : previous); if (!otp) setCaption('Verification cancelled. No room action was completed.'); };
   const otpResult = async ({ state, text }: { state: ReceptionState; text: string }) => {
-    cancel(); setReceptionState(state); verifying.current = state.verifying; conversationToken.current = state.conversationToken; receptionReceipt.current = state.receiptToken;
+    cancel(); pendingOtp.current = null; setExpression(state.expression || 'warm'); setReceptionState(state); verifying.current = state.verifying; conversationToken.current = state.conversationToken; receptionReceipt.current = state.receiptToken;
     history.current = state.history || []; setMessages(history.current); setCaption(text); setHeard(''); setPersonName(state.displayName || ''); setError('');
     continuous.current = true; setActive(true);
     const signal = controller.current.signal;
     try { await speak(text, signal); await finishTurn(signal); } catch (err) { fail(err, signal); }
+  };
+  const respondOtp = async (text: string, voiceTurnToken: string) => {
+    const challenge = pendingOtp.current;
+    if (!challenge?.id) return;
+    cancel(); const signal = controller.current.signal;
+    setMood('thinking'); setHeard(''); setError('');
+    try {
+      if (/^(?:please )?(?:cancel|stop|never mind)[.!\s]*$/i.test(text.trim())) {
+        await api('otp/cancel', { id: challenge.id }, signal); otpChange(null);
+        await speak('Verification cancelled. No room action was completed.', signal);
+      } else if (/resend|send (?:it |the code )?again|new code/i.test(text)) {
+        const response = await api('otp/resend', { id: challenge.id }, signal); otpChange(await response.json());
+        const reply = 'A new code has been emailed. Please say its six digits, one at a time.'; setCaption(reply); await speak(reply, signal);
+      } else {
+        const response = await api('otp/voice', { id: challenge.id, text, voiceTurnToken }, signal);
+        await otpResult(await response.json()); return;
+      }
+    } catch (err) {
+      if (signal.aborted) return;
+      const reply = err instanceof Error ? err.message : 'I could not verify that code. Please say the six digits again.';
+      if (/speaker changed|could not be recognized|expired|used|too many/i.test(reply)) { pendingOtp.current = null; setReceptionState(previous => previous ? { ...previous, otp: null } : previous); setPersonName(''); }
+      setCaption(reply); await speak(reply, signal);
+    }
+    await finishTurn(signal);
   };
   const receptionResult = async (receiptToken: string) => {
     receptionReceipt.current = receiptToken;
     await send(language === 'de' ? 'Bitte bestätige das Ergebnis meiner Rezeptionsanfrage.' : 'Please confirm the result of my reception request.');
   };
   const stop = () => { continuous.current = false; cancel(); setActive(false); setMood('idle'); setCaption('I’m right here whenever you need me.'); };
-  const reset = () => { stop(); setPersonName(''); if (sessionMode.current) void voiceSession.current.reset().catch(err => setError(err instanceof Error ? err.message : 'Could not reset the voice session.'));  history.current = []; receptionReceipt.current = ''; conversationToken.current = ''; verifying.current = false; setReceptionState(null); setMessages([]); setCaption(GREETING); greeted.current = false; setError(''); };
+  const reset = () => { stop(); pendingOtp.current = null; setPersonName(''); if (sessionMode.current) void voiceSession.current.reset().catch(err => setError(err instanceof Error ? err.message : 'Could not reset the voice session.'));  history.current = []; receptionReceipt.current = ''; conversationToken.current = ''; verifying.current = false; setReceptionState(null); setMessages([]); setCaption(GREETING); greeted.current = false; setError(''); };
   const toggleMute = () => { if (!muted) engine.current.stop(); setMuted(!muted); };
   // Start the hear → reply → hear loop once, as soon as services are ready.
   // Never silently restart after the 30-second idle stop or an explicit Stop.

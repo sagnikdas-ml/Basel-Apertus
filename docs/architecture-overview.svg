@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="156" viewBox="0 0 1440 156" role="img" aria-labelledby="title desc"><title id="title">Auri concierge architecture overview</title><desc id="desc">Guest input flows through transcription and optional speaker attribution, server verification and context, Apertus, speech synthesis, and browser playback. Nemotron is enabled in session mode. Server code authorizes hotel actions.</desc><defs><filter id="shadow" x="-10%" y="-20%" width="130%" height="150%"><feDropShadow dx="1.5" dy="2" stdDeviation="1.8" flood-color="#b3b7b7" flood-opacity=".35"/></filter><marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0 L7 4 L0 8" fill="#d6d8d9"/></marker></defs>
+<rect width="1440" height="156" fill="#0e1116"/>
+<rect x="28" y="30" width="204" height="72" fill="#202323" stroke="#969b9d" filter="url(#shadow)"/>
+<text x="130.0" y="59" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Guest voice</text>
+<text x="130.0" y="83" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">and text</text>
+<path d="M232 66 H258" stroke="#d6d8d9" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="264" y="30" width="204" height="72" fill="#202323" stroke="#969b9d" filter="url(#shadow)"/>
+<text x="366.0" y="59" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Scribe STT +</text>
+<text x="366.0" y="83" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Nemotron¹</text>
+<path d="M468 66 H494" stroke="#d6d8d9" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="500" y="30" width="204" height="72" fill="#202323" stroke="#969b9d" filter="url(#shadow)"/>
+<text x="602.0" y="59" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Server verification</text>
+<text x="602.0" y="83" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">and guest context</text>
+<path d="M704 66 H730" stroke="#d6d8d9" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="736" y="30" width="204" height="72" fill="#202323" stroke="#969b9d" filter="url(#shadow)"/>
+<text x="838.0" y="59" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Apertus 1.5</text>
+<text x="838.0" y="83" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">on Keera</text>
+<path d="M940 66 H966" stroke="#d6d8d9" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="972" y="30" width="204" height="72" fill="#202323" stroke="#969b9d" filter="url(#shadow)"/>
+<text x="1074.0" y="59" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">ElevenLabs</text>
+<text x="1074.0" y="83" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Flash TTS</text>
+<path d="M1176 66 H1202" stroke="#d6d8d9" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="1208" y="30" width="204" height="72" fill="#202323" stroke="#969b9d" filter="url(#shadow)"/>
+<text x="1310.0" y="59" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">Guest reply</text>
+<text x="1310.0" y="83" fill="#f1f1ee" text-anchor="middle" font-family="Arial, sans-serif" font-size="18">and avatar</text>
+<text x="28" y="135" fill="#a6adb5" font-family="Arial, sans-serif" font-size="13">¹ Nemotron speaker attribution: session mode only.   •   Server code authorizes hotel actions; guest records stay server-side.</text></svg>

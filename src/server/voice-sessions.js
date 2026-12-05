@@ -33,6 +33,9 @@ export function createVoiceSessions(bridge, now = Date.now) {
         const channel = Number.isInteger(result?.channel) ? result.channel : null;
         const changed = channel !== null && entry.session.lastObservedChannel !== channel;
         if (channel !== null) entry.session.lastObservedChannel = channel;
+        if (channel !== null && entry.session.lastContext && channel !== entry.session.lastContext.channel && !entry.speakerChanged) {
+          entry.speakerChanged = true; entry.session.speakerEpoch = (entry.session.speakerEpoch || 0) + 1; entry.session.lastContext = null;
+        }
         return { speakerChanged: changed, displayName: channel !== null ? entry.session.speakers.get(channel)?.claimedName || '' : '' };
       }
       finally { entry.busy = false; }
@@ -42,7 +45,7 @@ export function createVoiceSessions(bridge, now = Date.now) {
       if (!entry || entry.busy || entry.bytes < 6400) throw failure('Voice turn expired. Please repeat.');
       captures.delete(capture); entry.session.capture = null;
       const result = await bridge.request('finish', entry.session.key);
-      if (result.status === 'overlap') throw failure('Please speak one at a time, then repeat.');
+      if (result.status === 'overlap') { entry.session.lastContext = null; entry.session.speakerEpoch = (entry.session.speakerEpoch || 0) + 1; throw failure('Please speak one at a time, then repeat.'); }
       if (result.status !== 'accepted') result.channel = -1;
       if (!Number.isInteger(result.channel) || result.channel < -1 || result.channel > 7) throw failure('Voice recognition interrupted. Please repeat.');
       let context = entry.session.speakers.get(result.channel);
@@ -54,22 +57,34 @@ export function createVoiceSessions(bridge, now = Date.now) {
       context.voiceAuthenticated = context.channel >= 0 && !!result.identity?.authenticated;
       const action = entry.session.pendingAction; entry.session.pendingAction = null;
       if (action) { if (action !== 'check_in') context.checkin = null; text = ({ check_in: 'I would like to check in. ', check_out: 'I would like to check out. ', lockout: 'I lost my keycard. ' })[action] + text; }
+      if (entry.session.lastContext && entry.session.lastContext !== context) entry.session.speakerEpoch = (entry.session.speakerEpoch || 0) + 1;
+      entry.session.lastContext = context;
       entry.session.activeContext = context;
       const proof = token(); proofs.set(proof, { context, text, expires: now() + 120000 });
       return { voiceTurnToken: proof, text };
     },
+    isCurrent(context) { return contexts.get(context.key) === context && context.session.lastContext === context; },
     isActive(context) { return contexts.get(context.key) === context && context.session.activeContext === context; },
     unverified(context, name) {
       const fresh = { key: token(), session: context.session, channel: -1, conversationToken: '', receiptToken: '', history: [], verifying: false, busy: false, voiceAuthenticated: false, claimedName: name };
-      contexts.set(fresh.key, fresh); context.session.speakers.set(context.channel, fresh); context.session.activeContext = fresh; return fresh;
+      contexts.set(fresh.key, fresh); context.session.speakers.set(context.channel, fresh); context.session.activeContext = fresh; context.session.lastContext = fresh; context.session.speakerEpoch = (context.session.speakerEpoch || 0) + 1; return fresh;
     },
     consume(proof, text) {
       const item = proofs.get(proof); proofs.delete(proof);
       if (!item || item.expires <= now() || item.text !== text) throw failure('Voice turn expired. Please speak again.');
       return item.context;
     },
-    scan(key) {
+    service(key) {
       const context = contexts.get(key);
+      if (!(context?.service || context?.verifying || context?.checkin) || context.session.lastContext !== context) throw failure('The speaker changed. Please speak again before leaving feedback.');
+      return context;
+    },
+    scanToken(context) {
+      if (!context?.verifying || !['passport', 'email'].includes(context.stage)) return '';
+      return context.scanToken ||= token();
+    },
+    scan(key) {
+      const context = [...contexts.values()].find(context => context.scanToken && context.scanToken === key);
       if (!context?.verifying || !['passport', 'email'].includes(context.stage)) throw failure('The passport step is no longer active. Please speak again.');
       return context;
     },

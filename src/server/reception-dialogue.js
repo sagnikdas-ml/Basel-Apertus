@@ -1,3 +1,5 @@
+import { isCancel } from './interaction-policy.js';
+import { flowAside } from '../shared/dialogue.ts';
 import { bookingReference } from './booking-reference.js';
 import { receptionIntent } from './reception-prompts.js';
 import { randomBytes } from 'node:crypto';
@@ -37,12 +39,14 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
   return {
     advance(token, text, language, client, clear = false, voiceAuthenticated = false) {
       for (const [key, session] of sessions) if (session.expires <= now()) sessions.delete(key);
-      if (clear && typeof token === 'string') { sessions.delete(token); return null; }
+      if (clear && typeof token === 'string') { const old = sessions.get(token); frontDesk.revoke(old?.checkpointToken); frontDesk.revoke(old?.pendingVerificationToken); sessions.delete(token); return null; }
       const german = ['de', 'gsw', 'rm'].includes(language) || /\b(ich|mein|meine|zimmer|schlüssel|schluessel|ausgesperrt|einchecken|auschecken)\b/i.test(text);
       const preferred = german ? 'de' : language === 'fr' || /bonjour|chambre|clé|nom de famille/i.test(text) ? 'fr' : language === 'it' || /buongiorno|chiave|cognome|tessera/i.test(text) ? 'it' : 'en';
       let session = typeof token === 'string' ? sessions.get(token) : null;
-      const intent = receptionIntent(text);
+      let intent = receptionIntent(text);
+      if (session && !session.finished && bookingReference(text) && !/check[ -]?in|book (?:a |my )?room/i.test(text)) intent = '';
       let restartAction = '';
+      if (session && !session.finished && intent && intent !== session.action) { frontDesk.revoke(session.checkpointToken); frontDesk.revoke(session.pendingVerificationToken); sessions.delete(token); session = null; }
       if (session?.finished) {
         const guest = frontDesk.guestSession(session.receiptToken);
         const explicitName = /last name|surname|my name is|nachname|mein name ist|nom de famille|cognome/i.test(text);
@@ -55,7 +59,7 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         } else if (guest && voiceAuthenticated && intent) {
           if (/spare|extra|friend|someone|ersatz.*freund/i.test(text)) return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, reply: 'Please ask reception staff for an additional card for another person.' };
           const completed = frontDesk.voiceAction(session.receiptToken, intent);
-          if (completed.body.secondFactorRequired) return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, secondFactor: completed.body, reply: 'Your voice is recognized. Please verify your email code.' };
+          if (completed.body.secondFactorRequired) { session.pendingVerificationToken = completed.body.verificationToken; return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, secondFactor: completed.body, reply: 'Your voice is recognized. Please verify your email code.' }; }
           if (!completed.body.completed) return { token, handled: true, receiptToken: session.receiptToken, privateHistory: true, reply: 'Please contact reception staff for this request.' };
           session.receiptToken = completed.body.receiptToken;
           session.awaitingCardReason = false;
@@ -95,12 +99,16 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
       const q = questions[session.lang];
       const ask = () => ({ token, stage: session.stage, replyLanguage: session.lang, handled: true, question: q[session.stage === 'identity' ? session.roomNumber || session.bookingReference ? 'name' : session.lastName ? 'room' : 'identity' : session.stage], action: session.action, privateHistory: true });
       const deny = () => {
-        session.finished = true; session.roomNumber = ''; session.lastName = ''; session.checkpointToken = '';
-        return { token, replyLanguage: session?.lang || preferred, handled: true, reply: session.lang === 'fr' ? 'La vérification a échoué ; aucune carte ne peut être remise, veuillez contacter la réception.' : session.lang === 'it' ? 'La verifica non è riuscita; non è autorizzata alcuna tessera, si rivolga alla reception.' : session.lang === 'de' ? 'Die Überprüfung ist fehlgeschlagen; Sie dürfen keine Schlüsselkarte erhalten, bitte wenden Sie sich an die Rezeption.' : 'Verification failed; you are not authorized to receive a keycard, so please contact reception staff.', privateHistory: true };
+        frontDesk.revoke(session.checkpointToken); frontDesk.revoke(session.pendingVerificationToken);
+        Object.assign(session, { finished: false, stage: 'identity', roomNumber: '', lastName: '', bookingReference: '', checkpointToken: '', pendingVerificationToken: '' });
+        return { token, replyLanguage: session.lang, handled: true, privateHistory: true, retry: true, retryPrompt: q.identity, action: session.action, stage: 'identity',
+          reply: session.lang === 'fr' ? 'La vérification a échoué ; réessayez avec votre chambre ou référence et votre nom, ou annulez.' : session.lang === 'it' ? 'La verifica non è riuscita; riprovi con camera o riferimento e cognome, oppure annulli.' : session.lang === 'de' ? 'Die Überprüfung ist fehlgeschlagen. Bitte nennen Sie Zimmer oder Buchungsnummer und Nachnamen erneut, oder brechen Sie ab.' : 'Verification failed; this request is not authorized yet. Please try your room or booking reference and surname again, choose another service, or cancel.' };
       };
-      if (/\b(cancel|stop|abbrechen|abbruch)\b/i.test(text)) {
+      if (isCancel(text)) {
+        frontDesk.revoke(session.checkpointToken); frontDesk.revoke(session.pendingVerificationToken);
         sessions.delete(token); return { token: '', handled: true, reply: session.lang === 'de' ? 'Die Überprüfung wurde abgebrochen; es wurde keine Schlüsselkarte freigegeben.' : 'Verification is cancelled; no keycard has been authorized.', privateHistory: true };
       }
+      if (!fresh && (flowAside(text) || intent === session.action)) return ask();
       if (/\b(already verified|already authenticated|bereits verifiziert)\b/i.test(text)) return ask();
       let result;
       if (session.stage === 'identity') {
@@ -116,22 +124,26 @@ export function createReceptionDialogue(frontDesk, now = Date.now, store) {
         session.stage = 'passport'; session.checkpointToken = result.body.checkpointToken; return ask();
       }
       if (session.stage === 'passport') {
-        result = frontDesk.passport({ checkpointToken: session.checkpointToken, passportNumber: answerValue('passportNumber', text) });
+        const number = answerValue('passportNumber', text);
+        if (!number) return ask();
+        result = frontDesk.passport({ checkpointToken: session.checkpointToken, passportNumber: number });
         if (result.status !== 200) return deny();
         if (result.body.verified) {
           const completed = frontDesk.complete({ action: session.action, verificationToken: result.body.verificationToken });
-          if (completed.body.secondFactorRequired) return { token, handled: true, privateHistory: true, secondFactor: completed.body, reply: 'Your details match. Please verify the code sent to your registered email.' };
+          if (completed.body.secondFactorRequired) { session.pendingVerificationToken = completed.body.verificationToken; return { token, handled: true, privateHistory: true, secondFactor: completed.body, reply: 'Your details match. Please verify the code sent to your registered email.' }; }
           if (!completed.body.completed) return deny();
           session.finished = true; session.receiptToken = completed.body.receiptToken; session.expires = now() + 86400000;
           return { token, handled: true, privateHistory: true, receiptToken: session.receiptToken, completed: completed.body, reply: session.action === 'check_out' ? 'Your backup details match. You are checked out and your room is free.' : 'Your backup details match. Your replacement demo keycard is ready.' };
         }
         session.stage = 'card'; session.checkpointToken = result.body.checkpointToken; return ask();
       }
-      result = frontDesk.card({ checkpointToken: session.checkpointToken, cardLast4: answerValue('cardLast4', text) });
+      const suffix = answerValue('cardLast4', text);
+      if (!/^\d{4}$/.test(suffix)) return ask();
+      result = frontDesk.card({ checkpointToken: session.checkpointToken, cardLast4: suffix });
       session.finished = true; session.checkpointToken = '';
       if (!result.body.verified) return deny();
       const completed = frontDesk.complete({ action: session.action, verificationToken: result.body.verificationToken });
-      if (completed.body.secondFactorRequired) return { token, handled: true, privateHistory: true, secondFactor: completed.body, reply: 'Your details match. Please verify the code sent to your registered email.' };
+      if (completed.body.secondFactorRequired) { session.pendingVerificationToken = completed.body.verificationToken; return { token, handled: true, privateHistory: true, secondFactor: completed.body, reply: 'Your details match. Please verify the code sent to your registered email.' }; }
       if (!completed.body.completed) return deny();
       session.receiptToken = completed.body.receiptToken; session.expires = now() + 86400000;
       const reply = session.lang === 'fr' ? session.action === 'check_out' ? 'Votre identité est vérifiée et votre départ de démonstration est terminé.' : 'Votre identité est vérifiée ; votre carte de démonstration est authentifiée et prête à être récupérée.' : session.lang === 'it' ? session.action === 'check_out' ? 'La sua identità è verificata e il check-out dimostrativo è completato.' : 'La sua identità è verificata; la tessera dimostrativa è autenticata e pronta per il ritiro.' : session.action === 'check_out' ? session.lang === 'de' ? 'Ihre Identität wurde verifiziert und der Demo-Check-out ist abgeschlossen.' : 'Your identity is verified and your demo check-out is complete.' : session.lang === 'de' ? 'Ihre Identität wurde verifiziert; Ihre Demo-Schlüsselkarte ist authentifiziert und kann abgeholt werden.' : 'Your identity is verified; your demo keycard is now authenticated and ready for you to collect.';

@@ -3,8 +3,12 @@ import { randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { bookingReference } from './booking-reference.js';
-const yes = text => /^(yes|yes please|yes that.s correct|yes that.s right|correct|confirm|confirmed|that.s right|happy|i am happy|ja|oui|si)[.!\s]*$/i.test(text.trim());
-const no = text => /^(no|nope|not happy|i am not happy|i.m not happy|not correct|incorrect|cancel|nein|non)[.!\s]*$/i.test(text.trim());
+// Adapt the reference's polite-confirmation normalization, keeping explicit consent.
+const confirmation = text => text.toLowerCase().replace(/[’']/g, "'").replace(/[.!?,]/g, ' ').replace(/\s+/g, ' ').trim().replace(/(?:\s+(?:please|thanks|thank you|very much))+$/g, '');
+const yes = text => /^(yes|yes please|yes that.s correct|yes that.s right|yes that sounds good|fine|yes (?:i am|i'm) happy(?: with (?:that|it))?|correct|confirm|confirmed|that.s right|happy|i am happy(?: with (?:that|it))?|i'm happy(?: with (?:that|it))?|sure|go ahead|okay|ok|ja|oui|si|everything (?:is|was) (?:good|great|fine))$/.test(confirmation(text));
+const no = text => /^(no|nope|no not really|no thank you|not happy|i am not happy|i'm not happy|not really|not satisfied|not correct|incorrect|cancel|nein|non)$/.test(confirmation(text));
+const unhappy = text => no(text) || /^no\b/i.test(text.trim()) || /\b(?:unhappy|dissatisfied|disappointed|not (?:happy|satisfied)|(?:wasn.t|isn.t|not) (?:good|great|okay|ok))\b/i.test(text);
+const sympathy = "I'm so sorry you're having trouble. I'd like to help.";
 export function createSupportDesk(directory) {
  const path = directory ? join(directory, 'support-tickets.json') : null;
  if (directory) mkdirSync(directory,{recursive:true,mode:0o700});
@@ -17,7 +21,7 @@ export function createSupportDesk(directory) {
    const end = () => { context.service=null;return {...response('Thank you. Goodbye!'),endConversation:true}; };
    if (context.service?.stage==='happy') {
     if(yes(text)||/^(thanks|thank you|bye|goodbye)[.!\s]*$/i.test(text.trim()))return end();
-    if(no(text)){context.service={stage:'offer-ticket',request:''};return response('Do you want to report a problem?');}
+    if(unhappy(text) || isProblem(text)){context.service={stage:'offer-ticket',request:no(text)?'':text};return response(`${sympathy} Do you want to report a problem?`);}
     context.service=null; // A new substantive request starts another service.
    }
    if(context.service?.type==='cancel'){
@@ -36,7 +40,7 @@ export function createSupportDesk(directory) {
    }
    if(context.service?.stage==='confirm-ticket'){
     const ticket=tickets.find(t=>t.id===context.service.id);
-    if(yes(text)){ticket.status='open';ticket.confirmedAt=new Date().toISOString();save();context.service={stage:'happy'};return response(`Ticket ${ticket.id} is confirmed. Are you happy with that?`);}
+    if(yes(text)){ticket.status='open';ticket.confirmedAt=new Date().toISOString();save();context.service={stage:'happy'};return response(`Thank you for confirming. Ticket ${ticket.id} is recorded. Are you happy with that?`);}
     if(no(text)){ticket.status='cancelled';save();context.service={stage:'details'};return response('What should I record instead?');}
     ticket.request=text;save();return response(`Ticket ${ticket.id} records: ${text}. Is that correct?`);
    }
@@ -48,13 +52,13 @@ export function createSupportDesk(directory) {
    let request = text, consent = context.service?.stage === 'details';
    if (context.service?.stage === 'offer-ticket') {
      if (no(text)) { context.service=null; return response('No problem. I have not created a ticket. How else can I help?'); }
-     if (!yes(text)) { if (action) context.service=null; else if (isProblem(text)) { context.service.request=text; return response('Do you want to report this problem?'); } else { context.service=null; return inReceptionScope(text) ? null : response(scopeReply); } }
+     if (!yes(text)) { if (action) context.service=null; else if (isProblem(text)) { context.service.request=text; return response(`${sympathy} Do you want to report this problem?`); } else { context.service=null; return inReceptionScope(text) ? null : response(scopeReply); } }
      else { request=context.service.request; consent=true; if (!request) { context.service={stage:'details'}; return response('Please describe the problem you want to report.'); } }
    }
    if(action || context.verifying || context.checkin)return null;
    if(/^(hi|hello|hey|thanks|thank you|goodbye|bye)[.!\s]*$/i.test(text.trim())) return /thanks|bye/i.test(text) ? end() : response(`Hello${context.claimedName?', '+context.claimedName:''}. How can I help?`);
    if (!consent) {
-     if (isProblem(text)) { context.service={stage:'offer-ticket',request:/^(?:please )?(?:raise|create|open)(?: a)? support ticket[.!\s]*$/i.test(text.trim())?'':text}; return response('Do you want to report a problem?'); }
+     if (isProblem(text)) { context.service={stage:'offer-ticket',request:/^(?:please )?(?:raise|create|open)(?: a)? support ticket[.!\s]*$/i.test(text.trim())?'':text}; return response(`${sympathy} Do you want to report a problem?`); }
      return inReceptionScope(text) ? null : response(scopeReply);
    }
    const ticket={id:allocate(),name:context.claimedName||'',request,status:'awaiting_confirmation',createdAt:new Date().toISOString()};

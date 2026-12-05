@@ -25,14 +25,15 @@ test('voice proofs isolate speakers, bind backend identities and cannot be repla
   channel = 0;
   assert.equal(sessions.consume(await turn('back'), 'back'), first);
   first.verifying = true; first.stage = 'passport';
-  assert.equal(sessions.scan(first.key), first);
+  const scan = sessions.scanToken(first);
+  assert.equal(sessions.scan(scan), first);
   assert.throws(() => sessions.scan(second.key), /no longer active/);
   await sessions.bind(first, { guestId: 'demo-a', firstName: 'Alice', lastName: 'Demo' });
   assert.deepEqual(calls.at(-1).data, { channel: 0, guestId: 'demo-a', name: 'Alice Demo' });
   const old = await turn('restart');
   await sessions.reset(key);
   assert.throws(() => sessions.consume(old, 'restart'), /expired/);
-  assert.throws(() => sessions.scan(first.key), /no longer active/);
+  assert.throws(() => sessions.scan(scan), /no longer active/);
   await assert.rejects(sessions.bind(first, { guestId: 'old', firstName: 'Old', lastName: 'Guest' }), /was reset/);
 });
 

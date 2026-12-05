@@ -138,3 +138,74 @@ test('email OTP gates voice checkout and replacement keys, including backup auth
   await turn(guest.passport_number); const backup = await turn(guest.credit_card_last4);
   assert.equal(backup.completed, null); assert.equal(backup.otp.status, 'missing_email'); assert.equal(bindings.size, 0);
 });
+
+test('spoken OTP stays local and typed feedback retains the guest and complaint', async t => {
+  const { mkdtempSync, readFileSync, existsSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'auri-voice-feedback-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bindings = new Map(); let channel = 0, mail; const modelInputs = [];
+  const bridge = { ready: true, async request(op, stream, data) {
+    if (op === 'finish') return { status: 'accepted', channel, identity: { authenticated: bindings.has(`${stream}:${channel}`) } };
+    if (op === 'audio') return { channel };
+    if (op === 'bind') bindings.set(`${stream}:${data.channel}`, data);
+    if (op === 'unbind') bindings.delete(`${stream}:${data.channel}`);
+    return {};
+  } };
+  const app = createApp({ AURI_SESSION_MODE: '1', OTP_REQUIRED: '1', AURI_DATA_DIR: directory, BREVO_API_KEY: 'test', BREVO_SENDER_EMAIL: 'hotel@example.com', LLM_NAME: 'test', LLM_BASE_URL: 'https://llm.invalid', LLM_API_KEY: 'test' }, async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.includes('brevo.com')) { mail = body; return Response.json({ messageId: 'test' }, { status: 201 }); }
+    modelInputs.push(JSON.stringify(body));
+    return Response.json({ choices: [{ message: { content: body.messages.at(-1).content.replace(/^Approved question: /, '') } }] });
+  }, undefined, bridge);
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/`;
+  const post = async (route, data, status = 200) => {
+    const response = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    assert.equal(response.status, status, await response.clone().text()); return response.json();
+  };
+  const { sessionToken } = await post('session/open', {});
+  const proof = async text => {
+    const { captureToken } = await post('session/begin', { sessionToken });
+    await fetch(base + 'session/audio', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Capture-Token': captureToken, 'X-Audio-Sequence': '0' }, body: Buffer.alloc(6400) });
+    return (await post('session/finish', { captureToken, text })).voiceTurnToken;
+  };
+  const turn = async text => post('chat', { messages: [{ role: 'user', content: text }], voiceTurnToken: await proof(text) });
+  const typed = (text, serviceContextToken, status = 200) => post('chat', { messages: [{ role: 'user', content: text }], serviceContextToken }, status);
+  await turn('Hello my name is Demo Guest');
+  const first = await turn('I want to check in');
+  await post('chat', { messages: [{ role: 'user', content: 'VOICEOTP12' }], scanContextToken: first.scanContextToken, documentData: { number: 'VOICEOTP12', name: 'Demo Guest' } });
+  const email = await turn('My name is Demo Guest');
+  await post('chat', { messages: [{ role: 'user', content: 'guest@example.com' }], scanContextToken: email.scanContextToken });
+  const pending = await turn('I lost my keycard'); assert.equal(pending.completed, null); assert.match(pending.text, /say the six-digit code/); assert.equal(pending.expression, 'concerned');
+  const code = mail.textContent.match(/code is (\d{6})/)[1];
+  const wrong = code === '000000' ? '000001' : '000000';
+  await post('otp/voice', { id: pending.otp.id, text: wrong, voiceTurnToken: await proof(wrong) }, 409);
+  const spoken = 'My code is ' + code.split('').join(' '), voiceTurnToken = await proof(spoken);
+  const done = await post('otp/voice', { id: pending.otp.id, text: spoken, voiceTurnToken });
+  assert.equal(done.state.completed.action, 'lockout'); assert.ok(done.state.serviceContextToken);
+  await post('otp/voice', { id: pending.otp.id, text: spoken, voiceTurnToken }, 409);
+  assert.ok(modelInputs.every(input => !input.includes(code) && !input.includes(spoken)));
+  assert.ok(!readFileSync(join(directory, 'events.jsonl'), 'utf8').includes(spoken));
+  // Automatic listening may already have started when feedback is typed.
+  const { captureToken } = await post('session/begin', { sessionToken });
+  const complaint = 'No, I am not happy because the shower is leaking';
+  const offered = await typed(complaint, done.state.serviceContextToken);
+  assert.match(offered.text, /so sorry.*report a problem/); assert.equal(offered.expression, 'concerned'); assert.equal(offered.displayName, 'Demo Guest');
+  assert.equal(existsSync(join(directory, 'support-tickets.json')), false);
+  await post('session/cancel', { captureToken });
+  const draft = await typed('Yes please, thank you.', offered.serviceContextToken);
+  assert.match(draft.text, /shower is leaking.*correct/);
+  const confirmed = await typed("Yes, that's correct, thank you.", draft.serviceContextToken);
+  assert.match(confirmed.text, /recorded.*happy/);
+  const ticket = JSON.parse(readFileSync(join(directory, 'support-tickets.json'), 'utf8'))[0];
+  assert.equal(ticket.request, complaint); assert.equal(ticket.name, 'Demo Guest'); assert.equal(ticket.status, 'open');
+  channel = 1; await turn('Hello my name is Other Guest');
+  await typed('yes', confirmed.serviceContextToken, 409);
+  channel = 0; assert.equal((await turn('Yes I am happy with that, thank you.')).endConversation, true);
+  channel = 2; const anonymous = await turn('I am having problems with the hotel');
+  assert.match(anonymous.text, /so sorry.*report a problem/); assert.equal(anonymous.displayName, '');
+  const anonymousDraft = await turn('Yes please, thank you.');
+  assert.match(anonymousDraft.text, /Ticket.*having problems with the hotel.*correct/); assert.equal(anonymousDraft.displayName, '');
+});

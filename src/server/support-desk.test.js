@@ -42,3 +42,18 @@ test('hotel questions and unrelated questions never allocate tickets; reporting 
  support.advance(context,'The shower is broken','',desk);support.advance(context,'yes','',desk);
  assert.equal(JSON.parse(readFileSync(join(dir,'support-tickets.json')))[0].request,'The shower is broken');
 });
+
+test('polite feedback preserves dissatisfaction and requires consent before a ticket', t => {
+ const dir=mkdtempSync(join(tmpdir(),'auri-feedback-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const support=createSupportDesk(dir),context={claimedName:'Demo',service:{stage:'happy'}},desk=createFrontDesk([]);
+ const complaint='No, I am not happy because the shower is leaking';
+ assert.match(support.advance(context,complaint,'',desk).reply,/so sorry.*Do you want to report/);
+ assert.throws(()=>readFileSync(join(dir,'support-tickets.json')));
+ assert.match(support.advance(context,'Yes, please, thank you.','',desk).reply,/shower is leaking.*correct/);
+ const done=support.advance(context,"Yes, that's correct, thank you.",'',desk);assert.match(done.reply,/recorded.*happy/);
+ assert.equal(JSON.parse(readFileSync(join(dir,'support-tickets.json')))[0].request,complaint);
+ assert.equal(support.advance(context,"Yes, I'm happy with that, thank you.",'',desk).endConversation,true);
+ const other={claimedName:'Other'};
+ assert.match(support.advance(other,'I am having problems with the hotel','',desk).reply,/so sorry.*report/);
+ assert.match(support.advance(other,'No, thank you.','',desk).reply,/not created/);
+});

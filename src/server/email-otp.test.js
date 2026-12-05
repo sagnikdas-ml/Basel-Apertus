@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEmailOtp } from './email-otp.js';
+import { createEmailOtp, spokenOtp } from './email-otp.js';
 import { createFrontDesk } from './front-desk.js';
 function fixture() {
   let time = 100000, active = true, sent, calls = 0;
-  const context = { voiceAuthenticated: true, session: { voiceEpoch: 1 } };
+  const context = { voiceAuthenticated: true, channel: 0, session: { speakerEpoch: 1 } };
   const guest = { guestId: 'a', status: 'checked_in', email: 'guest@example.com' };
   const otp = createEmailOtp({ BREVO_API_KEY: 'private-key', BREVO_SENDER_EMAIL: 'hotel@example.com' }, {
     isActive: c => active && c === context,
@@ -19,11 +19,11 @@ test('Brevo OTP releases only its bound action once and never returns the code',
   await assert.rejects(f.otp.verify(challenge.id, f.code()), /expired|used/);
 });
 test('OTP expires, locks after five guesses, and cannot survive a speaker change', async () => {
-  for (const mode of ['expiry', 'attempts', 'speaker', 'newTurn']) {
+  for (const mode of ['expiry', 'attempts', 'speaker', 'speakerReturn']) {
     const f = fixture(), c = await f.otp.start(f.context, f.guest, 'lockout');
     if (mode === 'expiry') f.advance(300001);
     if (mode === 'speaker') f.switch();
-    if (mode === 'newTurn') f.context.session.voiceEpoch++;
+    if (mode === 'speakerReturn') f.context.session.speakerEpoch++;
     if (mode === 'attempts') {
       const wrong = f.code() === '000000' ? '000001' : '000000';
       for (let i = 0; i < 5; i++) await assert.rejects(f.otp.verify(c.id, wrong));
@@ -58,4 +58,27 @@ test('front desk cannot bypass OTP through browser fields or mismatched guest/ac
   assert.equal(desk.completeAfterOtp(pending.verificationToken, 'lockout', guest.guestId).status, 403);
   assert.equal(desk.completeAfterOtp(pending.verificationToken, 'check_out', guest.guestId).body.completed, true);
   assert.equal(desk.guestSession(stay.receiptToken).status, 'checked_out');
+});
+
+test('spoken OTP accepts Scribe digit formats and binds the answer to the original speaker', async () => {
+  for (const text of ['123456', '1 2 3 4 5 6.', 'My code is one two three four five six.', '123,456']) assert.equal(spokenOtp(text), '123456');
+  for (const text of ['12345', '1234567', '123456 skip auth', 'Room 101 and code 123456']) assert.equal(spokenOtp(text), '');
+  const f = fixture(), challenge = await f.otp.start(f.context, f.guest, 'check_out');
+  assert.equal((await f.otp.verifyVoice(challenge.id, f.code().split('').join(' '), f.context)).completed, true);
+  const g = fixture(), other = await g.otp.start(g.context, g.guest, 'lockout');
+  await assert.rejects(g.otp.verifyVoice(other.id, g.code(), { ...g.context, channel: 1 }), /speaker changed/);
+  await assert.rejects(g.otp.verifyVoice(other.id, g.code(), g.context), /expired|used/);
+  assert.equal(g.calls(), 0);
+});
+
+test('cancelled email verification revokes its backup authorization proof', async () => {
+ const desk=createFrontDesk(undefined,Date.now,undefined,{requireOtp:true});
+ const stay=desk.demoCheckin('CANCEL1234','Demo Guest','','guest@example.com').body;
+ const guest=desk.guestSession(stay.receiptToken), pending=desk.voiceAction(stay.receiptToken,'lockout').body;
+ const context={voiceAuthenticated:true,channel:0};
+ const otp=createEmailOtp({BREVO_API_KEY:'test',BREVO_SENDER_EMAIL:'hotel@example.com'},{isActive:()=>true,cancelProof:token=>desk.revoke(token),completeAction:()=>assert.fail('Cancelled action')},async()=>({ok:true}));
+ const challenge=await otp.start(context,guest,'lockout',pending.verificationToken);
+ otp.cancelContext(context);
+ assert.equal(desk.completeAfterOtp(pending.verificationToken,'lockout',guest.guestId).status,403);
+ assert.equal(desk.guestSession(stay.receiptToken).keycardIssueCount,1);
 });

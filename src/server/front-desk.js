@@ -35,6 +35,7 @@ export function createFrontDesk(guests = readDemoGuests(), now = Date.now, store
     return { status: 200, body: { verified: true, verificationToken: token, expiresInSeconds: 120 } };
   };
   return {
+    revoke(token) { checkpoints.delete(token); proofs.delete(token); },
     identify(input, client) {
       prune();
       if (!input || !ACTIONS.has(input.action) || !['lastName'].every(key => typeof input[key] === 'string' && input[key].trim() && input[key].length <= 100) || !['roomNumber', 'bookingReference'].some(key => typeof input?.[key] === 'string' && input[key].trim() && input[key].length <= 100)) return { status: 400, body: { error: 'Please provide your room number or booking reference and last name.' } };

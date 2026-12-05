@@ -432,15 +432,38 @@ email verification appear on the right, stacking below the avatar on mobile.
 After Nemotron recognizes a guest requesting checkout or a replacement keycard,
 the backend sends a real six-digit email through Brevo. Backup identity checks
 require the same email step. No room is released or keycard issued until the
-correct code is entered in the panel. Missing email/configuration or delivery
+correct code is spoken, one digit at a time, by the same speaker. Missing email/configuration or delivery
 failure blocks the action. Check-in needs no OTP.
 
 Codes expire after five minutes, allow five wrong attempts, and can be resent
-after 60 seconds. They are single-use, bound to the guest/action/current voice
-turn, stored as keyed hashes in memory, and never returned to the browser or
-passed to Apertus. Starting another voice turn invalidates the previous code;
-request authentication again if the speaker changes. A server restart clears
+after 60 seconds. They are single-use, bound to the guest, action and speaker, stored as keyed hashes in memory, and never returned to the browser or
+passed to Apertus. ElevenLabs transcribes the code; a fresh Nemotron turn binds
+that answer to the same speaker. A speaker change invalidates the code; request
+authentication again if the speaker changes. A server restart clears
 pending codes. API acceptance of an email does not guarantee inbox delivery;
 check spam and Brevo delivery logs. This demo still relies on demo voice and
 document checks; email OTP adds a second step but does not turn those into
 production identity proofing.
+
+### Conversation controls and recovery
+
+The independent Python concierge is used as a behavioral reference. The running
+app keeps ElevenLabs transcription, Nemotron identity, ID check-in and Brevo OTP.
+Its flow controls run before any credential collection:
+
+| Guest behavior | Reception behavior |
+| --- | --- |
+| “Cancel my request”, “I'll check in later” | Clear the unfinished request and its proofs; completed actions remain unchanged. |
+| “Don't check me in; check me out instead” | Cancel the previous pending task and begin fresh verification for the requested service. |
+| Repeat the same task or ask for repetition | Repeat the actual pending question; retain valid progress. |
+| Ask why an ID, email or code is needed | Explain the step and offer cancellation or another service. |
+| Ask a hotel question, greet or say thanks | Respond while preserving the pending step; never treat social text as credentials. |
+| Missing or malformed details | Offer alternatives or retry without consuming a valid verification checkpoint. |
+| A verification mismatch | Clear the failed proof and offer a fresh identity attempt, another service, or cancellation. |
+| Change a preferred name | Update the conversational label without changing booking identity or authorization. |
+
+These controls work during email OTP entry too. Switching invalidates the old
+code; a mail cooldown keeps the new request open with a spoken “try again” path.
+Stale scanner submissions cannot carry a document across a task switch. Apertus
+answers public side questions without receiving private verification history;
+room changes and card issuance remain backend-controlled.
