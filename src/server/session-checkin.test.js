@@ -34,3 +34,24 @@ test('matching ID name needs no spelling', () => {
   advanceSessionCheckin(context, 'AB1234567', { number: 'AB1234567', name: 'Alex Demo' }, desk);
   assert.ok(advanceSessionCheckin(context, 'My name is Alex Demo', null, desk).completed);
 });
+
+test('lost ID exits blocked check-in without granting access', () => {
+  const desk = createFrontDesk([]);
+  const context = {};
+
+  assert.equal(
+    advanceSessionCheckin(context, 'I want to check in', null, desk).stage,
+    'passport'
+  );
+
+  const result = advanceSessionCheckin(
+    context,
+    'I lost my document. What do I do?',
+    null,
+    desk
+  );
+
+  assert.match(result.reply, /reception staff/i);
+  assert.equal(context.checkin, null);
+  assert.equal(result.completed, undefined);
+});
