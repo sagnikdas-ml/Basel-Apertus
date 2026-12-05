@@ -4,8 +4,15 @@ export const HOTEL_ROOMS = Array.from({length:5},(_,floor)=>Array.from({length:5
   roomType:['standard','standard','deluxe','deluxe','suite'][position],
   capacity:position===4?4:2,elevatorSide:position<2?'left':'right',
 }))).flat();
+// Spoken variants are accepted; standard and deluxe are checked first so "sweet, standard" still means standard.
+const ROOM_CLASS_WORDS = [
+  ['standard', /\bstandard\b/],
+  ['deluxe', /\b(?:deluxe|de ?lux|delux)\b/],
+  ['suite', /\b(?:suite|suites|suit|sweet|sweets|sweat|swit|swiet)\b/],
+];
 export function requestedRoomClass(text='') {
-  return text.toLowerCase().match(/\b(standard|deluxe|suite)\b/)?.[1] || '';
+  const value = String(text).toLowerCase();
+  return ROOM_CLASS_WORDS.find(([, pattern]) => pattern.test(value))?.[0] || '';
 }
 export function roomDirections(room) {
   return `Take the elevator to floor ${room.floor}, then turn ${room.elevatorSide}; room ${room.roomNumber} is on that side of the corridor.`;

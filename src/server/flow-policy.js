@@ -1,4 +1,5 @@
 import { requestedRoomClass } from './room-layout.js';
+import { spokenEmail } from './spoken-email.js';
 import { cancelRequest, flowAside, preferredName, mentionedTask, switchConsent } from '../shared/dialogue.ts';
 export const taskLabel = action => ({ check_in: 'check-in', check_out: 'checkout', lockout: 'replacement keycard', cancel_booking: 'booking cancellation' })[action] || 'reception';
 export function activeFlow(context) {
@@ -16,6 +17,8 @@ export function flowControl(context, text, requestedAction) {
   if (context?.checkin?.stage === 'email' && switchConsent(text)) return null;
   // The emailed code is spoken; it is verified by check-in, never treated as small talk.
   if (context?.checkin?.stage === 'email_code') return null;
+  // A typed or spoken address at the read-back is a correction, not small talk.
+  if (context?.checkin?.stage === 'email' && spokenEmail(text)) return null;
   const name = preferredName(text);
   if (name) return { kind: 'name', name, active };
   if (!active) return null;
@@ -33,14 +36,14 @@ export function flowControl(context, text, requestedAction) {
 export function flowPrompt(context) {
   return context.pendingPrompt?.question || ({
     room_class: 'Which room would you prefer: Standard, Deluxe, or a Suite?',
-    auth_choice: 'How would you like to verify: your voice with an email code, your passport or Swiss ID, your card digits with room and surname, room, surname and passport, or cancel?',
+    auth_choice: 'I will verify you by voice first. If you have forgotten your phone, say so and I can use your room number, surname and passport instead. You can also cancel.',
     passport: 'Please scan your passport or Swiss ID, or type the document number.',
     full_name: 'What is your full name?', spelling: 'Please spell your first and last name separately.',
     email: 'What email address should I use for your stay? Please say it slowly, saying "at" for the @ sign and "dot" for the full stop.', identity: 'What is your room number or booking reference and last name?',
     card: 'What are the last four digits of the card used for your booking?',
     otp_wait: 'Say try again when you are ready to request a new code, or choose another service.',
-    email_code: 'Please say the four-character code from the email I sent, one character at a time.',
-    otp: 'Please say the four-character code from your email, one character at a time.',
+    email_code: 'Please say the four-digit code from the email I sent, one digit at a time.',
+    otp: 'Please say the four-digit code from your email, one digit at a time.',
     introduction: 'What is the full name on your booking?',
   })[activeFlow(context)?.stage] || 'Would you like to check in, check out, or replace a lost card?';
 }

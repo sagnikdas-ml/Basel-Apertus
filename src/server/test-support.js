@@ -7,7 +7,7 @@ export function testCheckinCodes(now = Date.now) {
     sent.push(JSON.parse(init.body));
     return new Response('{}', { status: 200 });
   }, now);
-  const lastCode = () => sent.at(-1)?.textContent.match(/code is ([A-Z0-9]{4})/)?.[1] || '';
+  const lastCode = () => sent.at(-1)?.textContent.match(/code is (\d{4})/)?.[1] || '';
   return { ...service, lastCode };
 }
 export const testDesk = (guests = [], now = Date.now) => createFrontDesk(guests, now, undefined, { codes: testCheckinCodes(now) });

@@ -10,13 +10,13 @@ import { readDemoGuests } from './front-desk.js';
 // Answers come from the reply text; the code is read from the captured mail.
 function nextCheckinAnswer(f, x) {
   if (x.completed) return '';
-  if (/four-character code/.test(x.text)) return f.mail().textContent.match(/code is ([A-Z0-9]{4})/)[1];
+  if (/four-digit code/.test(x.text)) return f.mail().textContent.match(/code is (\d{4})/)[1];
   if (/Is that correct|still correct/.test(x.text)) return 'yes';
   if (/email address/.test(x.text)) return 'guest at example dot com';
   if (/Which room/.test(x.text)) return 'Standard';
   return '';
 }
-async function emailOnly(f, r) { let x = r; for (let i = 0; i < 5 && /Is that correct|email address|still correct|four-character code/.test(x.text); i++) { const a = nextCheckinAnswer(f, x); if (!a) break; x = await f.turnRaw(a); } return x; }
+async function emailOnly(f, r) { let x = r; for (let i = 0; i < 5 && /Is that correct|email address|still correct|four-digit code/.test(x.text); i++) { const a = nextCheckinAnswer(f, x); if (!a) break; x = await f.turnRaw(a); } return x; }
 async function finishCheckin(f, r) { let x = r; for (let i = 0; i < 7; i++) { const a = nextCheckinAnswer(f, x); if (!a) break; x = await f.turn(a); } return x; }
 
 async function fixture(t, otp = false) {
@@ -83,7 +83,7 @@ test('OTP allows clarification and cancellation and a cancelled code never compl
  await f.scan('OTPTEST123',start.scanContextToken,{number:'OTPTEST123',name:'Demo Guest'});const stay=await finishCheckin(f,await f.turn('Demo Guest'));
  assert.ok(stay.completed);
  assert.match((await f.turn('I want to check in')).text,/already checked in/);
- const pending=await f.turn('I want to check out');assert.equal(pending.stage,'otp');const code=f.mail().textContent.match(/code is ([A-Z0-9]{4})/)[1];
+ const pending=await f.turn('I want to check out');assert.equal(pending.stage,'otp');const code=f.mail().textContent.match(/code is (\d{4})/)[1];
  const explanation=await f.turn('Why do I need this code?');assert.equal(explanation.otp.id,pending.otp.id);assert.equal(explanation.stage,'otp');
  const info=await f.turn('What time is breakfast?');assert.equal(info.otp.id,pending.otp.id);
  const replacement=await f.turn('Actually replace my lost card instead');assert.equal(replacement.stage,'otp_wait');assert.equal(replacement.otp.status,'waiting');assert.match(replacement.text,/request is open/);
@@ -199,7 +199,7 @@ test('matching passport goes directly to room choice; chosen class supplies spok
 
 test('checkout auth choice: passport, card digits and room combo are offered and each starts its own check',async t=>{
  const f=await fixture(t);
- const choice=await f.turnRaw('I want to check out');assert.equal(choice.stage,'auth_choice');assert.match(choice.text,/voice.*passport.*card.*room/i);
+ const choice=await f.turnRaw('I want to check out');assert.equal(choice.stage,'auth_choice');assert.match(choice.text,/voice.*phone.*room number.*passport/i);
  const passport=await f.turnRaw('my passport');assert.match(passport.text,/full name on your booking/i);
  const asked=await f.turnRaw('Demo Guest');assert.equal(asked.stage,'passport_only');assert.match(asked.text,/passport number/i);
  assert.ok(!/surname|room number/i.test(asked.text));

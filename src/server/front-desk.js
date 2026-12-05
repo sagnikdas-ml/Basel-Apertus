@@ -131,6 +131,15 @@ export async function createFrontDesk(guests, now = Date.now, store, options = {
         room_class: roomClass || reserved?.room_class || 'standard', credit_card_last4: reserved?.credit_card_last4 || '', status: 'reserved', synthetic: 'true' };
       return this.complete({ action: 'check_in', verificationToken: proofFor(guest, 'check_in').body.verificationToken });
     },
+    // A guest whose voice was bound earlier in this server session; the receipt only lets the OTP step run.
+    receiptForGuest(guestId) {
+      prune(); if (!guestId) return '';
+      const guest = records.find(g => g.guest_id === guestId && g.status === 'checked_in') || records.find(g => g.guest_id === guestId);
+      if (!guest) return '';
+      const token = randomBytes(32).toString('hex');
+      receipts.set(token, { context: '', guest, expires: now() + 86400000 });
+      return token;
+    },
     guestForProof(verificationToken) {
       prune(); const proof = proofs.get(verificationToken); if (!proof) return null;
       const guest = proof.guest;

@@ -22,7 +22,9 @@ export async function advanceSessionCheckin(context, text, document, desk) {
   }
   const reference = bookingReference(text);
   if (reference) flow.bookingReference = reference;
-  const ask = question => ({ token: '', handled: true, privateHistory: true, stage: flow.stage, action: 'check_in', question });
+  // The address or name being confirmed is sent back so the typed box can be prefilled with it.
+  const prefill = () => flow.stage === 'email' ? (flow.pendingEmail || flow.emailOnFile || '') : flow.stage === 'full_name' && flow.confirmIdName ? (flow.idName || '') : '';
+  const ask = question => ({ token: '', handled: true, privateHistory: true, stage: flow.stage, action: 'check_in', question, prefill: prefill() });
   if (isCancel(text)) { context.checkin = null; return { token: '', handled: true, privateHistory: true, reply: 'Check-in cancelled.' }; }
   // Email is required before check-in completes. It is captured by voice, read back and confirmed.
   // A new email must be proven by reading back the code sent to it. The code step comes before room choice.
@@ -42,7 +44,9 @@ export async function advanceSessionCheckin(context, text, document, desk) {
     if (flow.pendingEmail) {
       if (switchConsent(text) === 'yes') { flow.email = flow.pendingEmail; flow.pendingEmail = ''; return afterEmailConfirmed(); }
       if (switchConsent(text) === 'no') { flow.pendingEmail = ''; flow.emailOnFile = ''; return askEmail(); }
-      return ask(`Please say yes or no. Is ${spokenForm(flow.pendingEmail)} correct?`);
+      const corrected = spokenEmail(text);
+      if (corrected) { flow.pendingEmail = corrected; return ask(`I have ${spokenForm(corrected)}. Is that correct?`); }
+      return ask(`Please say yes or no, or type the correct address. Is ${spokenForm(flow.pendingEmail)} correct?`);
     }
     if (flow.emailOnFile && switchConsent(text) === 'yes') { flow.email = flow.emailOnFile; return afterEmailConfirmed(); }
     if (flow.emailOnFile && switchConsent(text) === 'no') { flow.emailOnFile = ''; return askEmail(); }
@@ -118,7 +122,7 @@ export async function advanceSessionCheckin(context, text, document, desk) {
     }
   }
   function codeQuestion() {
-    return `I have sent a four-character code to ${flow.maskedEmail}. Please say the code one character at a time.`;
+    return `I have sent a four-digit code to ${flow.maskedEmail}. Please say the code one digit at a time.`;
   }
   function afterEmail() {
     if (flow.roomClass) return finish(flow.name, flow.email);

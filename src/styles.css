@@ -65,3 +65,7 @@
 @media(max-width:600px){.header-actions{gap:6px}.model-select select{max-width:105px;padding:8px 4px;font-size:11px}}
 
 .auth-options{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.auth-options .secondary-action{width:auto;flex:1 1 160px;margin:0}.auth-options .text-action{flex-basis:100%;text-align:left}
+
+.route-map { margin: 12px 0 0; }
+.route-map-canvas { width: 100%; height: 260px; border-radius: 14px; overflow: hidden; }
+.route-map figcaption { font-size: 13px; color: #5b6b62; margin-top: 6px; }

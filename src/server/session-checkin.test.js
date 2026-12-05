@@ -31,7 +31,7 @@ test('check-in asks for a spoken email and does not complete without a confirmed
   assert.equal(redo.stage, 'email'); assert.match(redo.question, /email address/);
   await rawCheckin(context, 'alex dot demo at example dot com', null, desk);
   const confirmed = await rawCheckin(context, 'yes', null, desk);
-  assert.equal(confirmed.stage, 'email_code'); assert.match(confirmed.question, /four-character code/);
+  assert.equal(confirmed.stage, 'email_code'); assert.match(confirmed.question, /four-digit code/);
   const wrongCode = await rawCheckin(context, 'ZZZZ', null, desk);
   assert.equal(wrongCode.stage, 'email_code'); assert.ok(!wrongCode.completed);
   const roomStep = await rawCheckin(context, desk.codes.lastCode(), null, desk);
@@ -147,4 +147,34 @@ test('a matching stored passport identifies the customer and asks only for their
  assert.equal(identified.stage,'room_class');assert.match(identified.question,/Known Customer/);
  const done=await rawCheckin(context,'Suite',null,desk);assert.equal(done.completed.keycard.roomClass,'suite');
  const saved=desk.guestSession(done.receiptToken);assert.equal(saved.email,guest.email);assert.equal(saved.firstName,'Known');
+});
+
+test('typed corrections work at the ID name confirmation and at the email read-back', async () => {
+  const desk = await testDesk([]), context = {};
+  await rawCheckin(context, 'check in', null, desk);
+  await rawCheckin(context, 'TYPED123', { number: 'TYPED123', name: 'Alex Demo' }, desk);
+  const typedName = await rawCheckin(context, 'Alexander Demo', null, desk);
+  assert.equal(typedName.stage, 'email'); assert.match(typedName.question, /email address/);
+  await rawCheckin(context, 'alex at example dot com', null, desk);
+  const corrected = await rawCheckin(context, 'alexander.demo@example.com', null, desk);
+  assert.equal(corrected.stage, 'email'); assert.match(corrected.question, /alexander dot demo at example dot com/);
+  const confirmed = await rawCheckin(context, 'yes', null, desk);
+  assert.equal(confirmed.stage, 'email_code');
+});
+
+test('read-backs carry the spoken address or ID name so the typed box can be prefilled', async () => {
+  const desk = await testDesk([]), context = {};
+  await rawCheckin(context, 'check in', null, desk);
+  const idName = await rawCheckin(context, 'PREFILL1', { number: 'PREFILL1', name: 'Alex Demo' }, desk);
+  assert.equal(idName.prefill, 'Alex Demo');
+  await rawCheckin(context, 'yes', null, desk);
+  const readBack = await rawCheckin(context, 'alex at example dot com', null, desk);
+  assert.equal(readBack.prefill, 'alex@example.com');
+  assert.equal((await rawCheckin(context, 'no', null, desk)).prefill, '');
+});
+test('room class accepts spoken variants of suite and keeps standard and deluxe', async () => {
+  const { requestedRoomClass } = await import('./room-layout.js');
+  for (const text of ['a sweet please', 'I would like a suit', 'the Sweat room', 'Suite']) assert.equal(requestedRoomClass(text), 'suite', text);
+  assert.equal(requestedRoomClass('sweet, standard please'), 'standard');
+  assert.equal(requestedRoomClass('de lux'), 'deluxe');
 });

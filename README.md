@@ -445,7 +445,7 @@ after changing configuration. The avatar is on the left; document scans and
 email verification appear on the right, stacking below the avatar on mobile.
 
 After Nemotron recognizes a guest requesting checkout or a replacement keycard,
-the backend sends a real four-character email code through Brevo. Backup identity checks
+the backend sends a real four-digit email code through Brevo. Backup identity checks
 require the same email step. No room is released or keycard issued until the
 correct code is spoken, one digit at a time, by the same speaker. Missing email/configuration or delivery
 failure blocks the action. Check-in needs no OTP.

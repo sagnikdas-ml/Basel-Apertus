@@ -10,7 +10,7 @@ function fixture() {
     isActive: c => active && c === context,
     completeAction: (c, action, id, proof) => { calls++; return { completed: true, action, id, proof }; },
   }, async (url, init) => { assert.equal(url, 'https://api.brevo.com/v3/smtp/email'); sent = JSON.parse(init.body); return { ok: true }; }, () => time);
-  return { otp, context, guest, code: () => sent.textContent.match(/code is ([A-Z0-9]{4})/)[1], advance: ms => { time += ms; }, switch: () => { active = false; }, calls: () => calls };
+  return { otp, context, guest, code: () => sent.textContent.match(/code is (\d{4})/)[1], advance: ms => { time += ms; }, switch: () => { active = false; }, calls: () => calls };
 }
 test('Brevo OTP releases only its bound action once and never returns the code', async () => {
   const f = fixture(), challenge = await f.otp.start(f.context, f.guest, 'check_out');
@@ -25,7 +25,7 @@ test('OTP expires, locks after five guesses, and cannot survive a speaker change
     if (mode === 'speaker') f.switch();
     if (mode === 'speakerReturn') f.context.session.speakerEpoch++;
     if (mode === 'attempts') {
-      const wrong = f.code() === 'AAAA' ? 'BBBB' : 'AAAA';
+      const wrong = f.code() === '0000' ? '1111' : '0000';
       for (let i = 0; i < 5; i++) await assert.rejects(f.otp.verify(c.id, wrong));
     }
     await assert.rejects(f.otp.verify(c.id, f.code())); assert.equal(f.calls(), 0);
@@ -61,10 +61,8 @@ test('front desk cannot bypass OTP through browser fields or mismatched guest/ac
 });
 
 test('spoken OTP accepts Scribe digit formats and binds the answer to the original speaker', async () => {
-  for (const text of ['K7M2', 'k 7 m 2.', 'My code is kay seven mike two.', 'K-7-M-2']) assert.equal(spokenOtp(text), 'K7M2');
-  assert.equal(spokenOtp('1 2 3 4'), '1234');
-  assert.equal(spokenOtp('alpha bravo charlie delta'), 'ABCD');
-  for (const text of ['ABC', 'ABCDE', 'K7M2 skip auth', 'Room 101 and code 1234']) assert.equal(spokenOtp(text), '');
+  for (const text of ['1234', '1 2 3 4.', 'My code is one two three four.', '1-2-3-4', 'eins zwei drei vier']) assert.equal(spokenOtp(text), '1234');
+  for (const text of ['123', '12345', 'K7M2', 'alpha bravo charlie delta', 'Room 101 and code 1234', '']) assert.equal(spokenOtp(text), '');
   const f = fixture(), challenge = await f.otp.start(f.context, f.guest, 'check_out');
   assert.equal((await f.otp.verifyVoice(challenge.id, f.code().split('').join(' '), f.context)).completed, true);
   const g = fixture(), other = await g.otp.start(g.context, g.guest, 'lockout');

@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { AudioLines, Camera, Check, ChevronDown, CircleHelp, Globe2, Keyboard, LoaderCircle, MessageCircle, Mic, RotateCcw, Send, Settings2, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { ModelSelector } from './components/ModelSelector';
 import { EmailVerification } from './components/EmailVerification';
+import { RouteMap } from './components/RouteMap';
 import { HumanAvatar } from './components/HumanAvatar';
 import { PassportScanner } from './components/PassportScanner';
 import { Reception } from './components/Reception';
@@ -15,6 +16,10 @@ const statusLabels = { idle: 'Ready', listening: 'Listening', thinking: 'Thinkin
 export default function App() {
   const c = useConcierge();
   const [showText, setShowText] = useState(false);
+  // Email and name read-backs can be corrected by typing, so the text box opens for those steps.
+  const typingStage = ['email', 'full_name', 'spelling'].includes(c.receptionState?.stage || '');
+  // When the bot reads back an email or name, the typed box starts with what the guest said.
+  useEffect(() => { if (typingStage && c.receptionState?.prefill) setText(c.receptionState.prefill); }, [typingStage, c.receptionState?.stage, c.receptionState?.prefill]);
   const [panel, setPanel] = useState<'settings' | 'history' | 'reception' | 'passport' | null>(null);
   const [text, setText] = useState('');
   const [scanOwner, setScanOwner] = useState('');
@@ -70,10 +75,11 @@ export default function App() {
         {c.personName && <div className="current-person" role="status">{c.personName}</div>}
         {c.heard && <div className="heard-caption" aria-live="polite">You: {c.heard}</div>}
         <div className="caption" aria-live="polite" aria-atomic="true"><AnimatePresence mode="wait"><motion.p key={waved ? 'wave' : c.caption} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>{waved ? 'A little wave, just for you. 👋' : c.caption}</motion.p></AnimatePresence></div>
-        <AnimatePresence>{showText && <motion.form className="text-form" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} onSubmit={e => { e.preventDefault(); if (text.trim()) { void c.send(text); setText(''); } }}><label className="sr-only" htmlFor="message">Your message</label><input id="message" value={text} onChange={e => setText(e.target.value)} placeholder={c.language === 'de' ? 'Wie kann ich helfen?' : 'What can I help you with?'} maxLength={3000} autoFocus/><button type="submit" aria-label="Send message" disabled={!text.trim()}><Send size={18}/></button></motion.form>}</AnimatePresence>
+        <AnimatePresence>{(showText || typingStage) && <motion.form className="text-form" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} onSubmit={e => { e.preventDefault(); if (text.trim()) { void c.send(text); setText(''); } }}><label className="sr-only" htmlFor="message">Your message</label><input id="message" value={text} onChange={e => setText(e.target.value)} placeholder={typingStage ? (c.receptionState?.stage === 'email' ? 'Type your email address' : 'Type your full name') : (c.language === 'de' ? 'Wie kann ich helfen?' : 'What can I help you with?')} maxLength={3000} autoFocus/><button type="submit" aria-label="Send message" disabled={!text.trim()}><Send size={18}/></button></motion.form>}</AnimatePresence>
         <AnimatePresence>{c.error && <motion.div className="error-message" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1 }}><p>{c.error}</p><button aria-label="Dismiss error" onClick={() => c.setError('')}><X size={16}/></button></motion.div>}</AnimatePresence>
       </section>
       {c.receptionState?.stage === 'auth_choice' && <div className="auth-options" aria-label="Verification options"><button className="secondary-action" onClick={() => void c.send('Try my voice again')}>Try voice again</button><button className="secondary-action" onClick={() => void c.send('Use ID verification')}>Use passport / Swiss ID</button><button className="text-action" onClick={() => void c.send('Cancel my request')}>Cancel</button></div>}
+      {c.receptionState?.map && <RouteMap map={c.receptionState.map}/>}
       {c.receptionState?.otp && <EmailVerification key={c.receptionState.otp.id || 'setup'} challenge={c.receptionState.otp} onChange={c.otpChange} onCancel={() => { if (c.receptionState?.otp?.status === 'waiting') void c.send('cancel'); else c.otpChange(null); }}/>}
       {(panel === 'passport' || panel === 'reception') && <div className="inline-reception"><div className="inline-heading"><h2>{panel === 'passport' ? 'Scan your document' : 'Your request'}</h2><button className="icon-button" aria-label="Close verification" onClick={() => setPanel(null)}><X size={19}/></button></div>{panel === 'passport' ? <PassportScanner onConfirm={(number, document) => { setPanel(null); void c.send(number, scanOwner, document); }}/> : <Reception key={receptionAction} action={receptionAction} onResult={token => { setPanel(null); void c.receptionResult(token); }}/>}</div>}
       {panel !== 'passport' && c.receptionState?.verifying && c.receptionState.stage === 'passport' && <div className="document-entry">

@@ -15,7 +15,7 @@ export function EmailVerification({ challenge, onChange, onCancel }: { challenge
     <div className="verification-title"><Mail size={20}/><h2>Verify by email</h2></div>
     {challenge.status !== 'pending' ? <p role="status">{challenge.message}</p> : <>
       <p>Code sent to <strong>{challenge.maskedEmail}</strong>.</p>
-      <p role="status"><Mic size={16} aria-hidden="true"/> Say the four characters, one at a time.</p>
+      <p role="status"><Mic size={16} aria-hidden="true"/> Say the four digits, one at a time.</p>
       {expired && <p role="status">Code expired. Request a new code.</p>}
       <button type="button" className="secondary-action" disabled={busy || remaining > 0} onClick={() => void resend()}>{remaining ? `Resend in ${remaining}s` : 'Resend code'}</button>
     </>}

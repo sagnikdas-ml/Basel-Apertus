@@ -42,7 +42,8 @@ test('ambiguous speakers, missing audio and out-of-order chunks do not produce v
   const key = sessions.open(), capture = await sessions.begin(key);
   await assert.rejects(sessions.audio(capture, Buffer.alloc(6400), 1), /interrupted/);
   await sessions.audio(capture, Buffer.alloc(6400), 0);
-  await assert.rejects(sessions.finish(capture, 'hello'), /one at a time/);
+  const overlapped = await sessions.finish(capture, 'hello');
+  assert.equal(overlapped.overlap, true); // answered as an unrecognized speaker, not a voice proof for a guest
 });
 
 test('streaming speaker changes hide the previous name before the next completed transcript', async () => {

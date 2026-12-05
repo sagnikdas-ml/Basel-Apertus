@@ -67,11 +67,11 @@ export function isOtpConversationControl(text: string): boolean {
 }
 
 // Scribe may return digits, spaced digits, or individual spoken digit words.
-// Email codes are four characters (letters and digits). Spoken digits, letter words such as
-// 'bravo' or 'kay', and single letters are accepted; anything else is rejected before verification.
-const SPOKEN_CODE_WORDS: Record<string, string> = { zero:'0', one:'1', two:'2', three:'3', four:'4', five:'5', six:'6', seven:'7', eight:'8', nine:'9', eins:'1', zwei:'2', drei:'3', vier:'4', fünf:'5', sechs:'6', sieben:'7', acht:'8', neun:'9', alpha:'A', alfa:'A', bravo:'B', bee:'B', be:'B', charlie:'C', see:'C', sea:'C', delta:'D', dee:'D', echo:'E', foxtrot:'F', golf:'G', gee:'G', hotel:'H', juliet:'J', jay:'J', kilo:'K', kay:'K', lima:'L', el:'L', mike:'M', em:'M', november:'N', en:'N', papa:'P', pee:'P', quebec:'Q', cue:'Q', romeo:'R', are:'R', sierra:'S', ess:'S', tango:'T', tee:'T', uniform:'U', you:'U', victor:'V', vee:'V', whiskey:'W', xray:'X', ex:'X', yankee:'Y', why:'Y', zulu:'Z', zee:'Z' };
+// Email codes are four digits. Spoken digit words (English and German) and separated digits are accepted;
+// anything else, including letter words, is rejected before verification.
+const SPOKEN_CODE_WORDS: Record<string, string> = { zero:'0', oh:'0', one:'1', two:'2', three:'3', four:'4', five:'5', six:'6', seven:'7', eight:'8', nine:'9', eins:'1', zwei:'2', drei:'3', vier:'4', fünf:'5', sechs:'6', sieben:'7', acht:'8', neun:'9' };
 export function spokenOtp(text: string = '') {
   const answer = text.toLowerCase().trim().replace(/^(?:(?:my |the )?(?:verification |one[- ]time )?(?:code|otp)(?: is)?|it is|it's)\s*[:,-]?\s*/i, '').replace(/[.,;!?:-]/g, ' ');
   const code = answer.split(/\s+/).filter(Boolean).map(word => SPOKEN_CODE_WORDS[word] ?? word).join('').toUpperCase();
-  return /^[A-Z0-9]{4}$/.test(code) ? code : '';
+  return /^\d{4}$/.test(code) ? code : '';
 }

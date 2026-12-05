@@ -45,7 +45,9 @@ export function createVoiceSessions(bridge, now = Date.now) {
       if (!entry || entry.busy || entry.bytes < 6400) throw failure('Voice turn expired. Please repeat.');
       captures.delete(capture); entry.session.capture = null;
       const result = await bridge.request('finish', entry.session.key);
-      if (result.status === 'overlap') { entry.session.lastContext = null; entry.session.speakerEpoch = (entry.session.speakerEpoch || 0) + 1; throw failure('Please speak one at a time, then repeat.'); }
+      // Overlapping voices are not an error: the turn is answered as an unrecognized speaker (see app.js).
+      const overlapped = result.status === 'overlap';
+      if (overlapped) { entry.session.lastContext = null; entry.session.speakerEpoch = (entry.session.speakerEpoch || 0) + 1; }
       if (result.status !== 'accepted') result.channel = -1;
       if (!Number.isInteger(result.channel) || result.channel < -1 || result.channel > 7) throw failure('Voice recognition interrupted. Please repeat.');
       let context = entry.session.speakers.get(result.channel);
@@ -55,23 +57,25 @@ export function createVoiceSessions(bridge, now = Date.now) {
       }
       for (const [key, proof] of proofs) if (proof.expires <= now()) proofs.delete(key);
       context.voiceAuthenticated = context.channel >= 0 && !!result.identity?.authenticated;
+      context.boundGuestId = context.voiceAuthenticated ? result.identity.guestId || '' : '';
       const action = entry.session.pendingAction; entry.session.pendingAction = null;
       if (action) { if (action !== 'check_in') context.checkin = null; text = ({ check_in: 'I would like to check in. ', check_out: 'I would like to check out. ', lockout: 'I lost my keycard. ' })[action] + text; }
       if (entry.session.lastContext && entry.session.lastContext !== context) entry.session.speakerEpoch = (entry.session.speakerEpoch || 0) + 1;
       entry.session.lastContext = context;
       entry.session.activeContext = context;
-      const proof = token(); proofs.set(proof, { context, text, expires: now() + 120000 });
-      return { voiceTurnToken: proof, text };
+      const proof = token(); proofs.set(proof, { context, text, overlap: overlapped, expires: now() + 120000 });
+      return { voiceTurnToken: proof, text, overlap: overlapped };
     },
     isCurrent(context) { return contexts.get(context.key) === context && context.session.lastContext === context; },
     isActive(context) { return contexts.get(context.key) === context && context.session.activeContext === context; },
     unverified(context, name) {
-      const fresh = { key: token(), session: context.session, channel: -1, conversationToken: '', receiptToken: '', history: [], verifying: false, busy: false, voiceAuthenticated: false, claimedName: name };
+      const fresh = { key: token(), session: context.session, channel: -1, conversationToken: '', receiptToken: '', history: [], verifying: false, busy: false, voiceAuthenticated: false, claimedName: name, announced: !!context.announced };
       contexts.set(fresh.key, fresh); context.session.speakers.set(context.channel, fresh); context.session.activeContext = fresh; context.session.lastContext = fresh; context.session.speakerEpoch = (context.session.speakerEpoch || 0) + 1; return fresh;
     },
     consume(proof, text) {
       const item = proofs.get(proof); proofs.delete(proof);
       if (!item || item.expires <= now() || item.text !== text) throw failure('Voice turn expired. Please speak again.');
+      item.context.overlapped = !!item.overlap;
       return item.context;
     },
     service(key) {
@@ -94,6 +98,7 @@ export function createVoiceSessions(bridge, now = Date.now) {
     async bind(context, guest) {
       if (contexts.get(context.key) !== context) throw failure('Voice session was reset. Please speak again.');
       if (context.channel < 0) return;
+      context.boundGuestId = guest ? guest.guestId || '' : '';
       await bridge.request(guest ? 'bind' : 'unbind', context.session.key, guest ? { channel: context.channel, guestId: guest.guestId, name: `${guest.firstName} ${guest.lastName}` } : { channel: context.channel });
     },
     async cancel(capture) {

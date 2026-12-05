@@ -2,10 +2,10 @@ import { spokenOtp } from '../shared/dialogue.ts';
 export { spokenOtp } from '../shared/dialogue.ts';
 import { randomBytes, randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 const fail = message => Object.assign(new Error(message), { status: 409 });
-// Email codes are four characters. Letters that are easy to confuse when spoken (0/O, 1/I) are left out.
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Email codes are four digits, so they are easy to say and check by voice.
+const CODE_CHARS = '0123456789';
 export const newEmailCode = () => Array.from({ length: 4 }, () => CODE_CHARS[randomInt(0, CODE_CHARS.length)]).join('');
-export const validEmailCode = code => typeof code === 'string' && /^[A-Z0-9]{4}$/.test(code);
+export const validEmailCode = code => typeof code === 'string' && /^\d{4}$/.test(code);
 export const maskEmail = email => email.replace(/^(.)(.*)(@.*)$/, '$1***$3');
 export const validEmail = email => typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 export function createEmailOtp(env, { isActive, isCurrent = isActive, cancelProof = () => {}, completeAction }, request = fetch, now = Date.now) {
@@ -57,7 +57,7 @@ export function createEmailOtp(env, { isActive, isCurrent = isActive, cancelProo
     },
     async verify(id, code) {
       const record = validate(records.get(id));
-      if (!validEmailCode(code)) throw fail('Please say the four-character code from your email, one character at a time.');
+      if (!validEmailCode(code)) throw fail('Please say the four-digit code from your email, one digit at a time.');
       record.attempts++;
       const correct = timingSafeEqual(record.hash, digest(id, code));
       if (!correct) { if (record.attempts >= 5) record.used = true; throw fail(record.used ? 'Too many incorrect attempts. Authenticate your voice again for a new code.' : 'That code does not match. Please try again.'); }
@@ -106,8 +106,8 @@ export function createCheckinCodes(env, request = fetch, now = Date.now) {
     verify(id, code) {
       const record = records.get(id);
       if (!record || record.used || record.expires <= now()) throw fail('This code has expired. Please ask for a new code.');
-      const normalized = typeof code === 'string' ? code.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
-      if (!validEmailCode(normalized)) throw fail('Please say the four-character code from your email, one character at a time.');
+      const normalized = typeof code === 'string' ? code.replace(/\D/g, '') : '';
+      if (!validEmailCode(normalized)) throw fail('Please say the four-digit code from your email, one digit at a time.');
       record.attempts++;
       if (!timingSafeEqual(record.hash, digest(id, normalized))) {
         if (record.attempts >= 5) record.used = true;

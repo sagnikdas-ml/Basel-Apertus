@@ -19,6 +19,7 @@ import { completionTokens } from './stream.js';
 import { receptionIntent, receptionTaskPrompt, INTERACTION_SYSTEM_PROMPT } from './reception-prompts.js';
 import { conciergePrompt } from './concierge-prompt.js';
 import { roomDirectionAnswer } from './room-layout.js';
+import { directionsAnswer } from './directions.js';
 import { authModeChoice, AUTH_MODE_QUESTION } from './auth-mode.js';
 import { createFrontDesk } from './front-desk.js';
 import { createReceptionDialogue } from './reception-dialogue.js';
@@ -34,7 +35,8 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
     { value: 'default', label: /8b/i.test(env.LLM_NAME || '') ? 'Apertus 8B' : 'Configured default', name: env.LLM_NAME || '' },
     { value: '70b', label: 'Apertus 70B (default)', name: env.LLM_70B_NAME || 'apertus-v1-5-70b' },
   ];
-  const otpRequired = env.OTP_REQUIRED === '1';
+  // Voice alone never completes checkout or replacement keys: the email code is always required.
+  const otpRequired = true;
   const frontDesk = await createFrontDesk(undefined, Date.now, store, { requireOtp: otpRequired, codes: createCheckinCodes(env, request) });
   const dialogue = createReceptionDialogue(frontDesk, Date.now, store);
   const supportDesk = createSupportDesk(env.AURI_DATA_DIR);
@@ -239,10 +241,12 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
           if (!saved) return { ...base, reply: 'I could not save that email address. Please say it again, or cancel.' };
           context.emailCapture = null;
           const otp = await emailOtp.start(context, frontDesk.guestSession(context.receiptToken), capture.action);
-          return { ...base, otp, stage: otp.status === 'waiting' ? 'otp_wait' : otp.status === 'pending' ? 'otp' : null, reply: otp.status === 'pending' ? `Thank you. Please say the four-character code emailed to ${otp.maskedEmail}, one character at a time.` : otp.message };
+          return { ...base, otp, stage: otp.status === 'waiting' ? 'otp_wait' : otp.status === 'pending' ? 'otp' : null, reply: otp.status === 'pending' ? `Thank you. Please say the four-digit code emailed to ${otp.maskedEmail}, one digit at a time.` : otp.message };
         }
         if (answer === 'no') { capture.pendingEmail = ''; return { ...base, reply: 'No problem. What email address should I use for your stay?' }; }
-        return { ...base, reply: `Please say yes or no. Is ${spokenForm(capture.pendingEmail)} correct?` };
+        const corrected = spokenEmail(text);
+        if (corrected) { capture.pendingEmail = corrected; return { ...base, reply: `I have ${spokenForm(corrected)}. Is that correct?` }; }
+        return { ...base, reply: `Please say yes or no, or type the correct address. Is ${spokenForm(capture.pendingEmail)} correct?` };
       }
       const email = spokenEmail(text);
       if (!email) return { ...base, reply: 'I did not catch a valid email address. Please say it again slowly, saying "at" and "dot".' };
@@ -278,8 +282,16 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
     if (voiceContext?.verifying && voiceContext.activeAction !== 'check_in' && bookingReference(utterance) && !/check[ -]?in|book (?:a |my )?room/i.test(utterance)) requestedAction = '';
     let guarded = interactionGuard(utterance) || (!voiceContext ? checkoutInformation(utterance, env.HOTEL_CHECKOUT_TIME || '11:00') : '');
     const requestedRoom = utterance.match(/\b(?:room|zimmer|chambre|camera)\s+(\d{1,4})\b/i)?.[1];
+    if (voiceContext?.voiceAuthenticated && !voiceContext.receiptToken && voiceContext.boundGuestId) voiceContext.receiptToken = frontDesk.receiptForGuest(voiceContext.boundGuestId);
     const currentGuest = voiceContext?.receiptToken ? frontDesk.guestSession(voiceContext.receiptToken) : null;
     if (!guarded && voiceContext?.voiceAuthenticated && currentGuest && requestedRoom && requestedRoom !== currentGuest.roomNumber && ['lockout', 'check_out'].includes(requestedAction)) guarded = 'Please contact reception staff for requests involving a different room.';
+    // Overlapping voices (a second person speaking over the guest) are never trusted; they must identify themselves.
+    if (!guarded && voiceContext?.overlapped) reception = { token: '', receiptToken: '', handled: true, privateHistory: true, reply: 'I do not recognize you, identify yourself.' };
+    // Only the voice that arrived after the first one is announced; a new guest who introduces themselves or asks to check in goes straight on.
+    if (!reception && !guarded && voiceContext && voiceContext.channel >= 0 && !voiceContext.voiceAuthenticated && !voiceContext.announced && !introducedName(utterance) && receptionIntent(utterance) !== 'check_in' && !voiceContext.checkin && !voiceContext.verifying && [...voiceContext.session.speakers.values()].find(other => other.channel >= 0) !== voiceContext) {
+      voiceContext.announced = true;
+      reception = { token: '', receiptToken: '', handled: true, privateHistory: true, reply: 'I do not recognize you, identify yourself.' };
+    }
     if (voiceContext?.authChoice) {
       const action = voiceContext.authChoice.action;
       // A restated task ("my card is lost") is not a verification choice.
@@ -364,6 +376,11 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
       const directions = roomDirectionAnswer(utterance);
       if (directions) reception = { token: req.body.conversationToken || '', receiptToken: voiceContext?.receiptToken, handled: true, reply: directions };
     }
+    // Public transport from Dreispitz to the SBB, EuroAirport or our hotel, with live times and a map.
+    if (!reception && !requestedAction && !voiceContext?.checkin && !voiceContext?.verifying && !voiceContext?.service) {
+      const route = await directionsAnswer(utterance, { env });
+      if (route) reception = { token: req.body.conversationToken || '', receiptToken: voiceContext?.receiptToken, handled: true, reply: route.reply, map: route.map };
+    }
     if (voiceContext && !reception) reception = await supportDesk.advance(voiceContext, utterance, requestedAction, frontDesk);
     if (voiceContext && !reception) {
       reception = voiceContext.channel < 0 && receptionIntent(messages.at(-1).content) === 'check_in' ? { token: '', handled: true, privateHistory: true, reply: 'Please say a full sentence so I can remember your voice for check-in.' } : voiceContext.verifying && voiceContext.activeAction && voiceContext.activeAction !== 'check_in' && !requestedAction ? null : await advanceSessionCheckin(voiceContext, messages.at(-1).content, req.body.documentData, frontDesk);
@@ -374,11 +391,7 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
           if (otp.status === 'missing_email') {
             voiceContext.emailCapture = { action, pendingEmail: '' };
             reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, action, stage: 'email', reply: 'Your booking has no email address on file, so I need one to send your code. What email address should I use for your stay? Please say it slowly, saying "at" for the @ sign and "dot" for the full stop.' };
-          } else reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, otp, action, stage: otp.status === 'waiting' ? 'otp_wait' : 'otp', reply: otp.status === 'pending' ? `Your voice is recognized. Please say the four-character code emailed to ${otp.maskedEmail}, one character at a time.` : otp.message };
-        } else {
-        const result = await frontDesk.voiceAction(voiceContext.receiptToken, action);
-        reception = { token: '', handled: true, privateHistory: true, receiptToken: voiceContext.receiptToken, reply: result.body.error || 'Your voice is recognized.' };
-        if (result.body.completed) reception = { ...reception, receiptToken: result.body.receiptToken, completed: result.body, reply: action === 'check_out' ? 'Your voice is recognized. You are checked out and your room is now free.' : `Your voice is recognized. Your replacement keycard for room ${result.body.keycard.roomNumber} is ready.` };
+          } else reception = { token: voiceContext.conversationToken || '', receiptToken: voiceContext.receiptToken, handled: true, privateHistory: true, otp, action, stage: otp.status === 'waiting' ? 'otp_wait' : 'otp', reply: otp.status === 'pending' ? `Your voice is recognized. Please say the four-digit code emailed to ${otp.maskedEmail}, one digit at a time.` : otp.message };
         }
       }
     }
@@ -387,7 +400,7 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
       const factor = reception.secondFactor;
       const otp = await emailOtp.start(voiceContext, frontDesk.guestForProof(factor.verificationToken), factor.action, factor.verificationToken);
       reception.otp = otp; reception.action = factor.action; reception.stage = otp.status === 'waiting' ? 'otp_wait' : 'otp';
-      reception.reply = otp.status === 'pending' ? `Your details match. Please say the four-character code emailed to ${otp.maskedEmail}, one character at a time.` : otp.message;
+      reception.reply = otp.status === 'pending' ? `Your details match. Please say the four-digit code emailed to ${otp.maskedEmail}, one digit at a time.` : otp.message;
     }
     if (reception?.handled) {
       let text = reception.reply;
@@ -414,7 +427,7 @@ export async function createApp(env = process.env, request = fetch, voiceClient,
       if (reception.completed && voiceContext) voiceContext.lostConcernAcknowledged = false;
       store.log('conversation.assistant', { session: store.sessionId(reception.token), text, verified: !!reception.completed });
       await remember(text, reception);
-      const state = { type: 'reception', task: currentTask(voiceContext, reception), ...(voiceContext ? { displayName: voiceContext.claimedName || '', serviceContextToken: voiceContext.service || voiceContext.verifying || voiceContext.checkin ? voiceContext.key : '', expression: reception.expression || ((requestedAction === 'lockout' && !reception.completed) || isProblem(utterance) || ['offer-ticket', 'details', 'confirm-ticket'].includes(voiceContext.service?.stage) ? 'concerned' : 'warm'), scanContextToken: voiceSessions.scanToken(voiceContext), history: voiceContext.history } : {}), stage: voiceContext?.stage || reception.stage || null, replyLanguage: reception.replyLanguage || 'en', verifying: voiceContext ? voiceContext.verifying : !!reception.question, conversationToken: voiceContext?.conversationToken || reception.token, receiptToken: voiceContext?.receiptToken || reception.receiptToken || '', completed: reception.completed || null, otp: voiceContext?.otp || reception.otp || null, endConversation: !!reception.endConversation };
+      const state = { type: 'reception', task: currentTask(voiceContext, reception), ...(voiceContext ? { displayName: voiceContext.claimedName || '', serviceContextToken: voiceContext.service || voiceContext.verifying || voiceContext.checkin ? voiceContext.key : '', expression: reception.expression || ((requestedAction === 'lockout' && !reception.completed) || isProblem(utterance) || ['offer-ticket', 'details', 'confirm-ticket'].includes(voiceContext.service?.stage) ? 'concerned' : 'warm'), scanContextToken: voiceSessions.scanToken(voiceContext), history: voiceContext.history } : {}), stage: voiceContext?.stage || reception.stage || null, prefill: reception.prefill || '', map: reception.map || null, replyLanguage: reception.replyLanguage || 'en', verifying: voiceContext ? voiceContext.verifying : !!reception.question, conversationToken: voiceContext?.conversationToken || reception.token, receiptToken: voiceContext?.receiptToken || reception.receiptToken || '', completed: reception.completed || null, otp: voiceContext?.otp || reception.otp || null, endConversation: !!reception.endConversation };
       if (streaming) {
         textStream(res);
         res.write(JSON.stringify(state) + '\n'); res.write(JSON.stringify({ type: 'text', text }) + '\n');

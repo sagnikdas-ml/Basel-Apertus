@@ -21,7 +21,7 @@ test('cancellation and side questions are independent of credential stages', () 
  assert.equal(flowControl(context,'Can we check out instead?','check_out').kind,'switch');
  assert.equal(flowControl(context,'Call me Ana please','').kind,'name');
  for(const text of ['Please cancel','What time is breakfast?','I want to check in instead']) assert.equal(isOtpConversationControl(text),true);
- for (const text of ['My code is kay seven mike two', 'K7M2?', '1 2 3 4.']) assert.equal(isOtpConversationControl(text),false);
+ for (const text of ['My code is one two three four', '1234?', '1 2 3 4.']) assert.equal(isOtpConversationControl(text),false);
 });
 
 test('lost-card paraphrases select card recovery instead of remaining in check-in',()=>{

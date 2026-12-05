@@ -204,7 +204,7 @@ export function useConcierge() {
   };
   const send = async (text: string, scanContextToken = '', documentData?: { number: string; name: string }) => {
     if (!text.trim()) return;
-    if (pendingOtp.current?.status === 'pending' && !isOtpConversationControl(text)) { setCaption('Please say the four-character code, one digit at a time.'); await microphone(true); return; }
+    if (pendingOtp.current?.status === 'pending' && !isOtpConversationControl(text)) { setCaption('Please say the four-digit code, one digit at a time.'); await microphone(true); return; }
     if (!health?.ready) { setError('Add your API credentials in .env first. Open Connection details for setup.'); return; }
     automaticallyStarted.current = true; cancel(); continuous.current = true; setActive(true); setError(''); greeted.current = true;
     const signal = controller.current.signal;
@@ -234,14 +234,14 @@ export function useConcierge() {
         await speak('Verification cancelled. No room action was completed.', signal);
       } else if (/resend|send (?:it |the code )?again|new code/i.test(text)) {
         const response = await api('otp/resend', { id: challenge.id }, signal); otpChange(await response.json());
-        const reply = 'A new code has been emailed. Please say its four characters, one at a time.'; setCaption(reply); await speak(reply, signal);
+        const reply = 'A new code has been emailed. Please say its four digits, one at a time.'; setCaption(reply); await speak(reply, signal);
       } else {
         const response = await api('otp/voice', { id: challenge.id, text, voiceTurnToken }, signal);
         await otpResult(await response.json()); return;
       }
     } catch (err) {
       if (signal.aborted) return;
-      const reply = err instanceof Error ? err.message : 'I could not verify that code. Please say the four characters again.';
+      const reply = err instanceof Error ? err.message : 'I could not verify that code. Please say the four digits again.';
       if (/speaker changed|could not be recognized|expired|used|too many/i.test(reply)) { pendingOtp.current = null; setReceptionState(previous => previous ? { ...previous, otp: null } : previous); setPersonName(''); }
       setCaption(reply); await speak(reply, signal);
     }
